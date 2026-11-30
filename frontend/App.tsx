@@ -1,6 +1,8 @@
 import React, { useState } from "react";
 import {
   ActivityIndicator,
+  AppState,
+  RefreshControl,
   Linking,
   KeyboardAvoidingView,
   Platform,
@@ -23,7 +25,8 @@ import { Auth } from "./src/Auth";
 import { Scanner, Result } from "./src/Scanner";
 import { Wallet } from "./src/Wallet";
 import { Alerts, History, Messages, Profile, Reports } from "./src/Activity";
-import { AdminTools, ManufacturerTools, MonitorTools } from "./src/Management";
+import type { MessageContext } from "./src/Activity";
+import { ReportPhoto } from "./src/ReportPhoto";
 import { money, roles, Verification } from "./src/domain";
 import { Badge, Brand, Button, C, Icon, S } from "./src/theme";
 
@@ -37,7 +40,6 @@ type Screen =
   | "Messages"
   | "Alerts"
   | "Profile"
-  | "Workspace"
   | "Result";
 function Home({
   go,
@@ -46,26 +48,35 @@ function Home({
   go: (s: Screen) => void;
   open: (v: Verification) => void;
 }) {
-  const { state, user } = useStore();
+  const { state, user, stats } = useStore();
   const wallet = state.wallets[user!.id];
   const history = state.verifications.filter((v) => v.userId === user!.id);
-  const isBuyer = user!.role === "consumer" || user!.role === "retailer";
+  const isBuyer = ["consumer", "retailer", "wholesaler"].includes(user!.role);
+  const isRetailer = ["retailer", "wholesaler"].includes(user!.role);
   return (
     <View style={{ gap: 25 }}>
       <View style={{ gap: 8 }}>
-        <Text style={S.eyebrow}>A SAFER EVERYDAY STARTS WITH YOU</Text>
+        <Text style={S.eyebrow}>
+          {isRetailer
+            ? "BUSINESS VERIFICATION WORKSPACE"
+            : "A SAFER EVERYDAY STARTS WITH YOU"}
+        </Text>
         <Text style={S.h1}>
-          Hello, {user!.name.split(" ")[0]}
+          {isRetailer
+            ? user!.company || "Your stock desk"
+            : `Hello, ${user!.name.split(" ")[0]}`}
           <Text style={{ color: C.red }}>.</Text>
         </Text>
         <Text style={S.text}>
-          {isBuyer
-            ? "A little certainty goes a long way."
-            : "Welcome to your Verysure workspace."}
+          {isRetailer
+            ? "Verify deliveries. Protect your customers and your business."
+            : isBuyer
+              ? "A little certainty goes a long way."
+              : "Welcome to your Verysure workspace."}
         </Text>
       </View>
       <Pressable
-        onPress={() => go(isBuyer ? "Verify" : "Workspace")}
+        onPress={() => go("Verify")}
         style={({ pressed }) => ({
           borderRadius: 24,
           padding: 25,
@@ -114,7 +125,13 @@ function Home({
           }}
         >
           <Icon
-            name={isBuyer ? "scan-outline" : "shield-checkmark-outline"}
+            name={
+              isRetailer
+                ? "storefront-outline"
+                : isBuyer
+                  ? "scan-outline"
+                  : "shield-checkmark-outline"
+            }
             size={47}
             color="#DFBBA1"
           />
@@ -125,7 +142,11 @@ function Home({
             { color: "#D3A98D", letterSpacing: 2, marginBottom: 20 },
           ]}
         >
-          {isBuyer ? "BEFORE YOU BUY" : "YOUR ROLE. YOUR IMPACT."}
+          {isRetailer
+            ? "BEFORE IT REACHES YOUR SHELVES"
+            : isBuyer
+              ? "BEFORE YOU BUY"
+              : "YOUR ROLE. YOUR IMPACT."}
         </Text>
         <Text
           style={[
@@ -133,9 +154,11 @@ function Home({
             { color: C.cream, fontSize: 31, lineHeight: 35, maxWidth: 210 },
           ]}
         >
-          {isBuyer
-            ? "Good products.\nNo guesswork."
-            : "Build trust.\nEvery day."}
+          {isRetailer
+            ? "Check your stock.\nProtect your name."
+            : isBuyer
+              ? "Good products.\nNo guesswork."
+              : "Build trust.\nEvery day."}
         </Text>
         <Text
           style={[
@@ -143,13 +166,19 @@ function Home({
             { color: "#C9B7A9", marginTop: 12, maxWidth: 210, fontSize: 12 },
           ]}
         >
-          {isBuyer
-            ? "Scan a product code. Know what’s in your hands."
-            : roles.find((r) => r.value === user!.role)?.description}
+          {isRetailer
+            ? "Check individual product codes before accepting deliveries or selling stock."
+            : isBuyer
+              ? "Scan a product code. Know what’s in your hands."
+              : roles.find((r) => r.value === user!.role)?.description}
         </Text>
         <View style={[S.between, { marginTop: 23 }]}>
           <Text style={[S.h3, { color: "white", fontSize: 14 }]}>
-            {isBuyer ? "Verify a product" : "Open workspace"}
+            {isRetailer
+              ? "Verify stock"
+              : isBuyer
+                ? "Verify a product"
+                : "Open workspace"}
           </Text>
           <View
             style={{
@@ -165,6 +194,45 @@ function Home({
           </View>
         </View>
       </Pressable>
+      {isRetailer && (
+        <View style={{ gap: 12 }}>
+          <View style={S.between}>
+            <Text style={S.h3}>Stock verification overview</Text>
+            <Text style={S.small}>All recorded checks</Text>
+          </View>
+          <View style={[S.row, { gap: 10 }]}>
+            {[
+              {
+                label: "Checked",
+                value: stats?.checks ?? history.length,
+                color: C.ink,
+              },
+              {
+                label: "Genuine",
+                value:
+                  stats?.genuine ??
+                  history.filter((v) => v.verdict === "GENUINE").length,
+                color: C.green,
+              },
+              {
+                label: "Needs review",
+                value: stats
+                  ? stats.checks - stats.genuine
+                  : history.filter((v) => v.verdict !== "GENUINE").length,
+                color: C.amber,
+              },
+            ].map((item) => (
+              <View
+                key={item.label}
+                style={[S.card, { flex: 1, padding: 12, gap: 6 }]}
+              >
+                <Text style={[S.h2, { color: item.color }]}>{item.value}</Text>
+                <Text style={S.small}>{item.label}</Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      )}
       <View style={{ flexDirection: "row", gap: 12 }}>
         <Pressable
           style={[S.card, { flex: 1, padding: 17 }]}
@@ -190,33 +258,82 @@ function Home({
             },
           ]}
         >
+          <Icon name="shield-checkmark-outline" size={21} color={C.green} />
           <Text style={[S.h2, { color: C.green, marginTop: 6 }]}>
-            {Math.max(0, 10 - wallet.freeUsed)}{" "}
-            <Text style={{ fontSize: 13 }}>free scans</Text>
+            Unlimited
           </Text>
-          <Text style={S.small}>A little welcome gift</Text>
+          <Text style={S.small}>Free QR verification</Text>
         </View>
       </View>
       <View style={{ gap: 16 }}>
-        <Text style={S.h2}>Here to help you</Text>
-        <View style={S.row}>
-          {[
-            { label: "Report a fake", icon: "flag-outline", screen: "Report" },
-            {
-              label: "Messages",
-              icon: "chatbubbles-outline",
-              screen: "Messages",
-            },
-            {
-              label: "Your profile",
-              icon: "person-outline",
-              screen: "Profile",
-            },
-          ].map((item) => (
+        <Text style={S.h2}>
+          {isRetailer ? "Your business tools" : "Here to help you"}
+        </Text>
+        <View
+          style={
+            isRetailer
+              ? { flexDirection: "row", flexWrap: "wrap", gap: 12 }
+              : S.row
+          }
+        >
+          {(isRetailer
+            ? [
+                {
+                  label: "Stock checks",
+                  icon: "clipboard-outline",
+                  screen: "History",
+                },
+                {
+                  label: "Report stock",
+                  icon: "flag-outline",
+                  screen: "Report",
+                },
+                {
+                  label: "Manufacturers",
+                  icon: "business-outline",
+                  screen: "Messages",
+                },
+                {
+                  label: "Business profile",
+                  icon: "storefront-outline",
+                  screen: "Profile",
+                },
+              ]
+            : [
+                {
+                  label: "Report a concern",
+                  icon: "flag-outline",
+                  screen: "Report",
+                },
+                {
+                  label: "Messages",
+                  icon: "chatbubbles-outline",
+                  screen: "Messages",
+                },
+                {
+                  label: "Your profile",
+                  icon: "person-outline",
+                  screen: "Profile",
+                },
+              ]
+          ).map((item) => (
             <Pressable
               key={item.label}
               onPress={() => go(item.screen as Screen)}
-              style={{ flex: 1, alignItems: "center", gap: 10 }}
+              style={
+                isRetailer
+                  ? [
+                      S.card,
+                      {
+                        flexBasis: "46%",
+                        flexGrow: 1,
+                        alignItems: "center",
+                        gap: 10,
+                        padding: 16,
+                      },
+                    ]
+                  : { flex: 1, alignItems: "center", gap: 10 }
+              }
             >
               <View
                 style={[
@@ -240,7 +357,9 @@ function Home({
       </View>
       <View style={{ gap: 14 }}>
         <View style={S.between}>
-          <Text style={S.h2}>Recent checks</Text>
+          <Text style={S.h2}>
+            {isRetailer ? "Recent stock checks" : "Recent checks"}
+          </Text>
           <Pressable onPress={() => go("History")}>
             <Text style={[S.small, { color: C.red }]}>View all →</Text>
           </Pressable>
@@ -294,9 +413,15 @@ function Home({
             ]}
           >
             <Icon name="checkmark-done-outline" color={C.muted} size={28} />
-            <Text style={S.h3}>Your first check starts a habit.</Text>
+            <Text style={S.h3}>
+              {isRetailer
+                ? "Start checking your stock."
+                : "Your first check starts a habit."}
+            </Text>
             <Text style={[S.text, { textAlign: "center", fontSize: 12 }]}>
-              Verify a product and find the result right here.
+              {isRetailer
+                ? "Verify a product from your delivery. Its result and code will appear here."
+                : "Verify a product and find the result right here."}
             </Text>
           </View>
         )}
@@ -317,6 +442,7 @@ function Home({
               </Text>
               <Text style={[S.small, { fontSize: 8 }]}>SPONSORED</Text>
             </View>
+            {a.photo && <ReportPhoto uri={a.photo} product={a.title} />}
             <Text style={S.h2}>{a.title}</Text>
             <Text style={[S.text, { color: "#796751", fontSize: 12 }]}>
               {a.body}
@@ -334,15 +460,25 @@ function Home({
 }
 
 function Shell() {
-  const { ready, user, storageError, state, logout, refresh } = useStore();
+  const { ready, user, storageError, state, stats, logout, refresh } =
+    useStore();
   const [screen, setScreen] = useState<Screen>("Home");
   const [result, setResult] = useState<Verification>();
   const [reportPrefill, setReportPrefill] = useState<Verification>();
+  const [messageContext, setMessageContext] = useState<MessageContext>();
+  const [refreshing, setRefreshing] = useState(false);
   const scroll = React.useRef<ScrollView>(null);
   React.useEffect(() => {
     setScreen("Home");
     setResult(undefined);
     setReportPrefill(undefined);
+    setMessageContext(undefined);
+  }, [user?.id]);
+  React.useEffect(() => {
+    const listener = AppState.addEventListener("change", (value) => {
+      if (value === "active" && user) void refresh().catch(() => {});
+    });
+    return () => listener.remove();
   }, [user?.id]);
   React.useEffect(() => {
     const openWallet = ({ url }: { url: string }) => {
@@ -359,108 +495,109 @@ function Shell() {
       .catch(() => {});
     return () => listener.remove();
   }, [user?.id]);
-  const go = (s: Screen) => {
-    setScreen(s);
+  const go = (value: Screen) => {
+    if (value !== "Report") setReportPrefill(undefined);
+    if (value !== "Messages") setMessageContext(undefined);
+    setScreen(value);
     void refresh().catch(() => {});
     scroll.current?.scrollTo({ y: 0, animated: false });
   };
-  const open = (v: Verification) => {
-    setResult(v);
+  const open = (verification: Verification) => {
+    setResult(verification);
     go("Result");
   };
   if (!ready)
     return (
       <View
-        style={[
-          S.page,
-          { alignItems: "center", justifyContent: "center", gap: 16 },
-        ]}
+        style={[S.page, { alignItems: "center", justifyContent: "center" }]}
       >
-        <Brand />
         <ActivityIndicator color={C.red} />
       </View>
     );
   if (!user) return <Auth />;
-  const isBuyer = ["consumer", "retailer"].includes(user.role);
-  const nav = [
+  if (!["consumer", "retailer", "wholesaler"].includes(user.role))
+    return (
+      <View style={S.body}>
+        <Brand />
+        <Text style={S.h1}>Your workspace is on the web.</Text>
+        <Text style={S.text}>
+          Manufacturers, certifying bodies and administrators use the Verysure
+          web dashboard. The mobile app is for consumers, retailers and
+          wholesalers.
+        </Text>
+        <Button
+          title="Sign out"
+          onPress={() => {
+            void logout();
+          }}
+        />
+      </View>
+    );
+  const business = user.role !== "consumer";
+  const labels: Partial<Record<Screen, string>> = business
+    ? {
+        History: "Stock checks",
+        Verify: "Verify stock",
+        Report: "Report suspicious stock",
+        Messages: "Manufacturer messages",
+        Profile: "Business profile",
+        Result: "Stock verification result",
+      }
+    : {};
+  const title = (name: Screen) =>
+    labels[name] || (name === "Result" ? "Verification result" : name);
+  const nav: { label: Screen; icon: string }[] = [
     { label: "Home", icon: "grid-outline" },
-    {
-      label: isBuyer ? "History" : "Workspace",
-      icon: isBuyer ? "time-outline" : "briefcase-outline",
-    },
-    { label: "Verify", icon: "scan-outline" },
+    { label: "History", icon: "time-outline" },
+    { label: "Verify", icon: "qr-code-outline" },
     { label: "Wallet", icon: "wallet-outline" },
     { label: "More", icon: "ellipsis-horizontal" },
   ];
-  const unread = state.notifications.filter(
-    (n) => n.userId === user.id && !n.read,
-  ).length;
-  const subpage = ![
-    "Home",
-    "History",
-    "Workspace",
-    "Verify",
-    "Wallet",
-    "More",
-  ].includes(screen);
+  const unread =
+    stats?.unreadNotifications ??
+    state.notifications.filter((item) => item.userId === user.id && !item.read)
+      .length;
   return (
     <View style={{ flex: 1 }}>
       <View
-        style={{
-          paddingHorizontal: 24,
-          paddingTop: 15,
-          paddingBottom: 13,
-          gap: 14,
-          borderBottomWidth: 1,
-          borderColor: C.line,
-        }}
+        style={[
+          S.between,
+          { padding: 20, borderBottomWidth: 1, borderColor: C.line },
+        ]}
       >
-        <View style={S.between}>
-          {subpage ? (
-            <Pressable
-              accessibilityLabel="Back to home"
-              onPress={() => go("Home")}
-              style={S.row}
-            >
-              <Icon name="arrow-back" size={21} />
-              <Text style={S.h3}>
-                {screen === "Result" ? "Verification result" : screen}
-              </Text>
-            </Pressable>
-          ) : (
-            <Brand />
-          )}
+        {nav.some((item) => item.label === screen) ? (
+          <Brand />
+        ) : (
           <Pressable
-            accessibilityLabel={`Notifications, ${unread} unread`}
-            onPress={() => go("Alerts")}
-            style={{
-              width: 40,
-              height: 40,
-              borderWidth: 1,
-              borderColor: C.line,
-              borderRadius: 20,
-              alignItems: "center",
-              justifyContent: "center",
-            }}
+            accessibilityLabel="Back to home"
+            onPress={() => go("Home")}
+            style={S.row}
           >
-            <Icon name="notifications-outline" size={20} />
-            {unread > 0 && (
-              <View
-                style={{
-                  position: "absolute",
-                  top: 7,
-                  right: 9,
-                  width: 7,
-                  height: 7,
-                  borderRadius: 4,
-                  backgroundColor: C.red,
-                  borderWidth: 1,
-                  borderColor: C.cream,
-                }}
-              />
-            )}
+            <Icon name="arrow-back" />
+            <Text style={S.h3}>{title(screen)}</Text>
           </Pressable>
-        </View>
+        )}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Notifications, ${unread} unread`}
+          onPress={() => go("Alerts")}
+          style={S.iconBox}
+        >
+          <Icon name="notifications-outline" />
+          {unread > 0 && (
+            <View
+              style={{
+                position: "absolute",
+                top: 7,
+                right: 8,
+                width: 7,
+                height: 7,
+                borderRadius: 4,
+                backgroundColor: C.red,
+              }}
+            />
+          )}
+        </Pressable>
       </View>
       {!!storageError && (
         <Text style={[S.small, { color: C.red, padding: 10 }]}>
@@ -468,10 +605,25 @@ function Shell() {
         </Text>
       )}
       <ScrollView
+        key={user.id}
         ref={scroll}
         contentContainerStyle={S.body}
         keyboardShouldPersistTaps="handled"
-        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            tintColor={C.red}
+            onRefresh={async () => {
+              setRefreshing(true);
+              try {
+                await refresh();
+              } catch {
+              } finally {
+                setRefreshing(false);
+              }
+            }}
+          />
+        }
       >
         {screen === "Home" && <Home go={go} open={open} />}
         {screen === "Verify" && <Scanner onResult={open} />}
@@ -483,92 +635,99 @@ function Shell() {
               setReportPrefill(result);
               go("Report");
             }}
+            onContact={(
+              manufacturerId,
+              manufacturerName,
+              productName,
+              code,
+            ) => {
+              setMessageContext({
+                manufacturerId,
+                manufacturerName,
+                subject: `Enquiry: ${productName}`.slice(0, 200),
+                body: `Product: ${productName}\nQR code: ${code}\n\n`,
+              });
+              go("Messages");
+            }}
           />
         )}
         {screen === "History" && <History onOpen={open} />}
         {screen === "Wallet" && <Wallet />}
         {screen === "Report" && <Reports prefill={reportPrefill} />}
-        {screen === "Messages" && <Messages />}
+        {screen === "Messages" && <Messages context={messageContext} />}
         {screen === "Alerts" && <Alerts />}
         {screen === "Profile" && <Profile />}
-        {screen === "Workspace" &&
-          (user.role === "manufacturer" ? (
-            <ManufacturerTools />
-          ) : user.role === "monitor" ? (
-            <MonitorTools />
-          ) : user.role === "admin" ? (
-            <AdminTools />
-          ) : (
-            <Home go={go} open={open} />
-          ))}
         {screen === "More" && (
           <View style={{ gap: 20 }}>
-            <Text style={S.h1}>A little more{"\n"}Verysure.</Text>
+            <Text style={S.h1}>Your Verysure.</Text>
+            <Text style={S.text}>
+              {user.role === "wholesaler"
+                ? "Wholesaler / Distributor"
+                : business
+                  ? "Retailer"
+                  : "Consumer"}{" "}
+              account
+            </Text>
             <View style={S.card}>
-              {[
-                {
-                  label: "My profile",
-                  screen: "Profile",
-                  icon: "person-outline",
-                },
-                {
-                  label: "Report a product",
-                  screen: "Report",
-                  icon: "flag-outline",
-                },
-                {
-                  label: "Messages",
-                  screen: "Messages",
-                  icon: "chatbubbles-outline",
-                },
-                {
-                  label: "Notifications",
-                  screen: "Alerts",
-                  icon: "notifications-outline",
-                },
-                {
-                  label: "Verification history",
-                  screen: "History",
-                  icon: "time-outline",
-                },
-              ].map((item, i) => (
-                <View key={item.label} style={{ gap: 12 }}>
-                  {i > 0 && <View style={S.divider} />}
-                  <Pressable
-                    onPress={() => {
-                      if (item.screen === "Report") setReportPrefill(undefined);
-                      go(item.screen as Screen);
-                    }}
-                    style={[S.row, { paddingVertical: 8 }]}
-                  >
-                    <Icon name={item.icon} size={21} />
-                    <Text style={[S.h3, { flex: 1, fontSize: 14 }]}>
-                      {item.label}
-                    </Text>
-                    <Icon name="chevron-forward" size={16} />
-                  </Pressable>
-                </View>
+              {(
+                [
+                  {
+                    label: business ? "Business profile" : "My profile",
+                    screen: "Profile",
+                    icon: "person-outline",
+                  },
+                  {
+                    label: business
+                      ? "Report suspicious stock"
+                      : "Report a product",
+                    screen: "Report",
+                    icon: "flag-outline",
+                  },
+                  {
+                    label: "Contact a manufacturer",
+                    screen: "Messages",
+                    icon: "chatbubbles-outline",
+                  },
+                  {
+                    label: "Notifications",
+                    screen: "Alerts",
+                    icon: "notifications-outline",
+                  },
+                  {
+                    label: business
+                      ? "Stock verification history"
+                      : "Verification history",
+                    screen: "History",
+                    icon: "time-outline",
+                  },
+                ] as const
+              ).map((item) => (
+                <Pressable
+                  key={item.screen}
+                  style={[S.row, { paddingVertical: 12 }]}
+                  onPress={() => {
+                    if (item.screen === "Report") setReportPrefill(undefined);
+                    go(item.screen);
+                  }}
+                >
+                  <Icon name={item.icon} />
+                  <Text style={[S.h3, { flex: 1 }]}>{item.label}</Text>
+                  <Icon name="chevron-forward" size={16} />
+                </Pressable>
               ))}
             </View>
-            <View style={S.card}>
-              <Text style={S.h3}>Your account access</Text>
-              <Text style={S.text}>
-                You are signed in as {user.role}. To use another role, sign out
-                and log in with that account.
-              </Text>
-              <Button
-                secondary
-                title="Refresh server data"
-                onPress={() => {
-                  void refresh().catch(() => {});
-                }}
-              />
-            </View>
+            <Button
+              secondary
+              title="Refresh server data"
+              onPress={() => {
+                void refresh().catch(() => {});
+              }}
+            />
             <Button
               secondary
               title="Sign out"
               onPress={() => {
-                void logout().catch(() => {});
+                void logout();
               }}
             />
           </View>
@@ -580,66 +739,64 @@ function Shell() {
           borderTopWidth: 1,
           borderColor: C.line,
           backgroundColor: C.cream,
-          paddingTop: 9,
-          paddingBottom: 10,
-          paddingHorizontal: 10,
+          paddingVertical: 10,
         }}
       >
-        {nav.map((item, i) => {
-          const selected = screen === item.label;
-          return (
-            <Pressable
-              key={item.label}
-              accessibilityRole="tab"
-              accessibilityLabel={item.label}
-              accessibilityState={{ selected }}
-              onPress={() => go(item.label as Screen)}
-              style={{
-                flex: 1,
-                alignItems: "center",
-                justifyContent: "center",
-                gap: 5,
-                minHeight: 52,
-              }}
+        {nav.map((item, index) => (
+          <Pressable
+            key={item.label}
+            accessibilityRole="tab"
+            accessibilityLabel={title(item.label)}
+            accessibilityState={{ selected: screen === item.label }}
+            onPress={() => go(item.label)}
+            style={{
+              flex: 1,
+              alignItems: "center",
+              gap: 5,
+              minHeight: 52,
+              justifyContent: "center",
+            }}
+          >
+            <View
+              style={
+                index === 2
+                  ? {
+                      backgroundColor: C.red,
+                      padding: 11,
+                      borderRadius: 15,
+                      marginTop: -20,
+                      borderWidth: 4,
+                      borderColor: C.cream,
+                    }
+                  : {}
+              }
             >
-              <View
-                style={
-                  i === 2
-                    ? {
-                        width: 48,
-                        height: 43,
-                        borderRadius: 15,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        backgroundColor: C.red,
-                        marginTop: -16,
-                        borderWidth: 4,
-                        borderColor: C.cream,
-                      }
-                    : {}
+              <Icon
+                name={item.icon}
+                color={
+                  index === 2
+                    ? "white"
+                    : screen === item.label
+                      ? C.red
+                      : C.muted
                 }
-              >
-                <Icon
-                  name={item.icon}
-                  size={i === 2 ? 24 : 21}
-                  color={i === 2 ? "white" : selected ? C.red : "#9C8B7F"}
-                />
-              </View>
-              <Text
-                style={[
-                  S.small,
-                  { fontSize: 9, color: selected ? C.red : C.muted },
-                ]}
-              >
-                {item.label}
-              </Text>
-            </Pressable>
-          );
-        })}
+              />
+            </View>
+            <Text
+              style={[
+                S.small,
+                { fontSize: 9, color: screen === item.label ? C.red : C.muted },
+              ]}
+            >
+              {title(item.label)}
+            </Text>
+          </Pressable>
+        ))}
       </View>
     </View>
   );
 }
+
 export default function App() {
   const [loaded, fontError] = useFonts({
     SpaceGrotesk_400Regular,

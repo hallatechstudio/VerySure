@@ -1,5 +1,9 @@
 import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
+export const ADMIN_PORTAL =
+  Platform.OS === "web" &&
+  typeof window !== "undefined" &&
+  /^\/admin(?:\/login)?\/?$/.test(window.location.pathname);
 export const API_URL = (
   process.env.EXPO_PUBLIC_API_URL ||
   (Platform.OS === "android" ? "http://10.0.2.2:4000" : "http://localhost:4000")
@@ -31,6 +35,8 @@ export async function api<T = any>(
   data?: unknown,
 ): Promise<T> {
   const headers: Record<string, string> = {};
+  headers["X-App-Surface"] =
+    Platform.OS === "web" ? (ADMIN_PORTAL ? "admin" : "dashboard") : "mobile";
   if (token) headers.Authorization = `Bearer ${token}`;
   if (Platform.OS !== "web") headers["X-Client-Type"] = "native";
   const multipart = data instanceof FormData;

@@ -13,6 +13,12 @@ import { authRoutes } from "./auth.js";
 import { stateRoutes } from "./state.js";
 import { routes } from "./routes.js";
 import { paystackRoutes } from "./paystack-routes.js";
+import { workspaceRoutes } from "./workspace.js";
+import { adminRoutes } from "./admin.js";
+import { adminWalletRoutes } from "./admin-wallets.js";
+import { partnerRoutes } from "./partners.js";
+import { mobileRoutes } from "./mobile.js";
+import { communicationRoutes } from "./communications.js";
 export async function buildApp({ logger = config.NODE_ENV !== "test" } = {}) {
   const app = Fastify({
     logger: logger
@@ -90,6 +96,12 @@ export async function buildApp({ logger = config.NODE_ENV !== "test" } = {}) {
   await authRoutes(app);
   await stateRoutes(app);
   await routes(app);
+  await workspaceRoutes(app);
+  await adminRoutes(app);
+  await adminWalletRoutes(app);
+  await partnerRoutes(app);
+  await mobileRoutes(app);
+  await communicationRoutes(app);
   await paystackRoutes(app);
   return app;
 }

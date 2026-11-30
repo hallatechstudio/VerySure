@@ -1,10 +1,10 @@
 # Verysure
 
-React Native mobile frontend and a connected Fastify backend using PostgreSQL and Prisma. Registration, sessions, product verification, wallets, reports, messaging, notifications and all five role workspaces use server data. Paystack hosted checkout supports verified wallet top-ups. Resend supports email OTPs on Render Free; sender credentials are required. Local development can still use explicit demo providers.
+React Native mobile app for consumers, retailers and wholesalers, plus a responsive web dashboard for manufacturers, certifying bodies and administrators. Both use the connected Fastify backend with PostgreSQL and Prisma. QR verification is free; manufacturers pay ₦1,000 to activate each new NAFDAC-approved QR batch. Every QR batch requires approval by the manufacturer’s assigned agency. Paystack hosted checkout supports verified wallet top-ups. Resend supports email OTPs on Render Free; sender credentials are required. Local development can still use explicit demo providers.
 
 ```text
 VerySure/
-  frontend/             React Native / Expo application
+  frontend/             Expo native app + platform-specific desktop web dashboard
   backend/
     src/                Authenticated API and services
     prisma/             PostgreSQL schema, migrations and development seed
@@ -16,6 +16,8 @@ VerySure/
 ```
 
 Mobile application code and assets live in `frontend`; API code, Prisma migrations and server tests live in `backend`. The root `node_modules` directory is shared by the npm workspaces. Generated Prisma files and build output are generated dependencies, rather than additional copies of the app. The backend production build includes only server source; tests and setup scripts stay outside that output.
+
+See [the current local review guide](docs/LOCAL-REVIEW.md) for the new mobile/web split, test workflow and port 4100 review setup.
 
 ## Run on this Windows computer
 
@@ -54,7 +56,7 @@ npm run android
 
 The root commands forward to `frontend`, so you do not need to change into that folder. If the emulator still quits during startup, fix its boot in Android Studio first; the API does not require an emulator to run.
 
-For the browser preview, use `npm run web`. If automatic browser launch fails, use `npm start`, then open the displayed localhost address manually. If an old Metro instance is running, stop it in its terminal or select another port.
+For the partner web dashboard, use `npm run web`. If automatic browser launch fails, use `npm start`, then open the displayed localhost address manually. If an old Metro instance is running, stop it in its terminal or select another port.
 
 ## API address for each device
 
@@ -70,31 +72,15 @@ To override, copy `frontend/.env.example` to `frontend/.env` and set `EXPO_PUBLI
 
 ## Log in and explore
 
-Development accounts are seeded without publicly exposing their passwords. Open `backend/.env` locally and use its **SEED_PASSWORD** value for these accounts:
+The normal local seed creates **one Admin only**, by default `admin.test@verysure.ng` (ID `910006`). For a new database, configure `SEED_ADMIN_PASSWORD` or `SEED_PASSWORD` in `backend/.env` with at least 12 characters. Rerunning the seed preserves an existing Admin and its password. No other users, products, QR codes, reports, wallet credits or adverts are seeded.
 
-| Role                  | Email                      | Verysure ID |
-| --------------------- | -------------------------- | ----------- |
-| Consumer              | `consumer@verysure.ng`     | `104286`    |
-| Retailer              | `retailer@verysure.ng`     | `104287`    |
-| Approved manufacturer | `manufacturer@verysure.ng` | `104288`    |
-| NAFDAC regulator      | `monitor@verysure.ng`      | `104289`    |
-| Administrator         | `admin@verysure.ng`        | `104290`    |
-| Pending manufacturer  | `foods@verysure.ng`        | `204291`    |
-| SON regulator         | `son@verysure.ng`          | `104292`    |
+Open `http://localhost:8081/admin`. The current local review account and preserved-password instructions are in the private `backend/.local/REVIEW-LOGINS.md` file.
 
-Sign out to use another account. There is no public role impersonation or public regulator/admin registration. Admins can provision regulator accounts through their workspace. The seed is development-only and does not overwrite existing accounts, passwords or wallet balances on reruns.
+Create NAFDAC officers through **NAFDAC team → Add officer**; account IDs are assigned by the server. Businesses register themselves on the website and NAFDAC reviews their applications. Consumers, retailers and wholesalers register in the mobile app. There is no public privileged-role switching.
 
-You can also create a consumer, retailer or manufacturer account. In `OTP_PROVIDER=demo`, its expiring OTP appears on the registration screen. Passwords are hashed on the server. Native session tokens use SecureStore; browser sessions use HttpOnly cookies.
+Automated integration fixtures are isolated under `backend/tests/fixtures` and refuse every database except local `verysure_test`. They cannot populate the review database through `db:seed`.
 
-| Sample product code | Expected verdict                           |
-| ------------------- | ------------------------------------------ |
-| `VS-EMZR-2026-0001` | Genuine sample paracetamol                 |
-| `6151234567891`     | Same sample product, EAN-13 identifier     |
-| `VS-RECALL-0001`    | Fake verdict because the batch is recalled |
-| `VS-BLOCKED-0001`   | Fake verdict because the code is blocked   |
-| Unregistered code   | Unknown                                    |
-
-The seeded records are test data, not evidence that an actual purchased product is genuine. New accounts get ten free verifications and an empty wallet. Seeded development accounts start with ₦200. Further scans cost ₦10. Transfers, charges and credits are recorded in PostgreSQL.
+Standard QR verification is free and new wallets start empty. Manufacturer batch activation behaviour is unchanged. See [the Admin review guide](docs/ADMIN-REVIEW.md) for the clean setup and full walkthrough.
 
 With `PAYMENT_PROVIDER=demo` and `ALLOW_DEMO_PAYMENTS=true`, create a payment and choose **Simulate successful payment**. It credits a development wallet once; no real money moves. Production startup rejects demo providers.
 

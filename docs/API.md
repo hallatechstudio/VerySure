@@ -12,21 +12,21 @@ Errors return `{ "error": "Readable explanation", "code": "OPTIONAL_MACHINE_CODE
 
 ## Accounts and state
 
-| Method and route               | Input or purpose                                                                                                                                 |
-| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `GET /health`                  | Checks database connectivity                                                                                                                     |
-| `GET /api/auth/config`         | Reports whether development OTP/payment providers are enabled                                                                                    |
-| `POST /api/auth/request-code`  | `name`, `email`, `phone`, `password`, `address`, `role`; retailer/manufacturer also require `company`, manufacturer requires `rc` and `category` |
-| `POST /api/auth/register`      | `challengeId`, six-digit `code`; creates user, wallet and session                                                                                |
-| `POST /api/auth/login`         | `identifier` (email/phone), `password`, optional `location`                                                                                      |
-| `POST /api/auth/logout`        | Revokes the current session and clears the cookie                                                                                                |
-| `GET /api/state`               | Role-scoped data for the authenticated mobile workspace                                                                                          |
-| `PATCH /api/profile`           | `name`, `phone`, `address`, optional `company`, `locationEnabled`                                                                                |
-| `GET /api/history?cursor=<id>` | Own verification history; 50 items and `nextCursor`                                                                                              |
+| Method and route               | Input or purpose                                                                                                                                                                  |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /health`                  | Checks database connectivity                                                                                                                                                      |
+| `GET /api/auth/config`         | Reports whether development OTP/payment providers are enabled                                                                                                                     |
+| `POST /api/auth/request-code`  | `name`, `email`, `phone`, `password`, `address`, `role`; retailer/wholesaler/manufacturer also require `company`; manufacturer requires `rc`, `category`, and `agency` (`NAFDAC`) |
+| `POST /api/auth/register`      | `challengeId`, six-digit `code`; creates user, wallet and session                                                                                                                 |
+| `POST /api/auth/login`         | `identifier` (email/phone), `password`, optional `location`                                                                                                                       |
+| `POST /api/auth/logout`        | Revokes the current session and clears the cookie                                                                                                                                 |
+| `GET /api/state`               | Role-scoped data for the authenticated mobile workspace                                                                                                                           |
+| `PATCH /api/profile`           | `name`, `phone`, `address`, optional `company`, `locationEnabled`                                                                                                                 |
+| `GET /api/history?cursor=<id>` | Own verification history; 50 items and `nextCursor`                                                                                                                               |
 
-Public registration accepts only `consumer`, `retailer` and `manufacturer`. The OTP expires after five minutes and permits at most five incorrect attempts. It can activate only one account, including under concurrent requests. Demo OTP responses include `demoCode`; SMTP and Resend responses do not. SMTP requires `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `MAIL_FROM` with `OTP_PROVIDER=smtp`. Port 465 uses implicit TLS; other ports require STARTTLS. Provider errors are returned without SMTP responses or credentials.
+Public registration accepts `consumer`, `retailer`, `wholesaler` and `manufacturer`. Mobile sign-in is for the first three; the dashboard is for manufacturers, monitors and admins. Clients send `X-App-Surface: mobile` or `dashboard` to enforce this routing during authentication. The OTP expires after five minutes and permits at most five incorrect attempts. It can activate only one account, including under concurrent requests. Demo OTP responses include `demoCode`; SMTP and Resend responses do not. SMTP requires `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `MAIL_FROM` with `OTP_PROVIDER=smtp`. Port 465 uses implicit TLS; other ports require STARTTLS. Provider errors are returned without SMTP responses or credentials.
 
-`/api/state` contains no passwords, session tokens or OTP hashes. Consumers and retailers receive their own account, wallet, history, reports, messages and notifications. Manufacturers receive their own product codes and inbox. Regulators receive oversight records and relevant scanner contact details. Administrators receive platform records and aggregate counts. Ordinary clients never receive the global product-code list or other users' wallets. Recent collections are bounded (normally 100 records; directory/user/product collections up to 500). Use history pagination for older checks; broader administrative pagination remains a scale-out improvement.
+`/api/state` contains no passwords, session tokens or OTP hashes. Consumers, retailers and wholesalers receive their own account, wallet, history, reports, messages and notifications. Manufacturers receive their own product codes and inbox. Regulators receive oversight records and relevant scanner contact details. Administrators receive platform records and aggregate counts. Ordinary clients never receive the global product-code list or other users' wallets. Recent collections are bounded (normally 100 records; directory/user/product collections up to 500). Use history pagination for older checks; broader administrative pagination remains a scale-out improvement.
 
 ## Verification and wallets
 
@@ -41,9 +41,9 @@ Public registration accepts only `consumer`, `retailer` and `manufacturer`. The 
 
 `location` is `{ "latitude": 6.4, "longitude": 3.4 }`. It is retained only when the authenticated profile has enabled location sharing. Login location follows the same consent rule.
 
-All amounts are integer kobo. The first ten verifications are free; subsequent scans cost 1,000 kobo. All verdicts consume a verification, including Unknown. Transfers have a minimum of 100 kobo; top-ups have a minimum of 10,000 kobo. Each payment, transfer or admin credit is limited to 100,000,000 kobo (₦1,000,000), and wallets are capped at 2,000,000,000 kobo (₦20,000,000) to stay within the database integer limits. These are implementation limits, not additional PRD commitments.
+All amounts are integer kobo. All QR verifications are free, including Unknown results. Scans do not debit wallets or consume a free quota. Manufacturers pay a one-time activation fee per new NAFDAC-approved QR batch; the default is 100,000 kobo (NGN 1,000). Transfers have a minimum of 100 kobo; top-ups have a minimum of 10,000 kobo. Each payment, transfer or admin credit is limited to 100,000,000 kobo (₦1,000,000), and wallets are capped at 2,000,000,000 kobo (₦20,000,000) to stay within the database integer limits. These are implementation limits, not additional PRD commitments.
 
-Use a unique request key between 12 and 100 characters. Retain it when retrying the same financial request after a network failure. Reusing a key with a changed payload returns a conflict. Wallet row locks serialize free-quota and balance changes. Transfers lock both wallets in a stable order and create equal, opposite ledger entries in the same transaction. PostgreSQL check constraints prevent negative balances and invalid quotas/amounts.
+Use a unique request key between 12 and 100 characters. Retain it when retrying the same financial request after a network failure. Reusing a key with a changed payload returns a conflict. Wallet row locks serialize idempotent scans and balance changes. Transfers lock both wallets in a stable order and create equal, opposite ledger entries in the same transaction. PostgreSQL check constraints prevent negative balances and invalid quotas/amounts.
 
 Payment `method` is `Moniepoint transfer` or `International card`. In development, these labels select a simulated provider; they do not call Moniepoint or a card network.
 
@@ -54,31 +54,31 @@ Payment `method` is `Moniepoint transfer` or `International card`. In developmen
 | `POST /api/photos`                              | Multipart upload with one JPEG, PNG or WebP file, maximum 5 MB            |
 | `GET /api/photos/:id?expires=...&signature=...` | Short-lived signed URL minted only through an authorized data response    |
 | `POST /api/reports`                             | `product`, optional `code`, `description`, optional `photoId`, `location` |
-| `POST /api/messages`                            | `manufacturerId`, `subject`, `body` (consumer/retailer)                   |
+| `POST /api/messages`                            | `manufacturerId`, `subject`, `body` (consumer/retailer/wholesaler)        |
 | `POST /api/messages/:id/reply`                  | `reply` (the owning manufacturer)                                         |
 | `POST /api/notifications/read`                  | `{ "id": "..." }` or `{ "all": true }`                                    |
 
-Photos are decoded with a pixel limit, resized, stripped of metadata and re-encoded as JPEG. User-supplied filenames do not control storage paths. Files live under private `UPLOAD_DIR`; there is no public static-upload directory. Report records store a photo ID. Signed photo URLs expire after ten minutes and must be refreshed through `/api/state`. A report cannot attach another user's upload. Persist the upload directory in deployment and include it in backups; an object-storage adapter can replace this local private storage for multiple API instances.
+Photos are decoded with a pixel limit, resized, stripped of metadata and re-encoded as JPEG. User-supplied filenames do not control storage paths. Photo bytes default to PostgreSQL storage; optional legacy disk storage uses private `UPLOAD_DIR`. There is no public static-upload directory. Report records store a photo ID. Signed photo URLs expire after ten minutes and must be refreshed through `/api/state`. A report cannot attach another user's upload. Back up PostgreSQL photo bytes; legacy disk uploads still need their original files. Private object storage can replace database storage at larger scale.
 
 ## Manufacturers, regulators and administrators
 
-| Method and route                             | Access and input                                                                                                                          |
-| -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `POST /api/products`                         | Approved manufacturer: `name`, `category`, `description`, `unit`, `regulatory`                                                            |
-| `POST /api/batches`                          | Approved manufacturer: `productId`, `number`, `quantity`, `manufactured`, `expires`, `type`, optional `codes` array                       |
-| `PATCH /api/batches/:id`                     | Owning approved manufacturer: `status` = `active` / `recalled`                                                                            |
-| `PATCH /api/codes/:id`                       | Owning approved manufacturer: `blocked` boolean                                                                                           |
-| `POST /api/monitor/manufacturers/:id/review` | Regulator/admin: `status` = `approved` / `rejected`; rejection requires `reason`                                                          |
-| `POST /api/monitor/issue-batch`              | Regulator/admin: `manufacturerId`                                                                                                         |
-| `PATCH /api/admin/users/:id`                 | Admin: `status` = `active` / `suspended`                                                                                                  |
-| `PATCH /api/admin/manufacturers/:id`         | Admin: `status` = `pending` / `approved` / `rejected`                                                                                     |
-| `PATCH /api/admin/reports/:id`               | Admin: `status` = `open` / `investigating` / `resolved`                                                                                   |
-| `POST /api/admin/credits`                    | Admin: `userId`, `amountKobo`, `note`, `idempotencyKey`                                                                                   |
-| `POST /api/admin/adverts`                    | Admin: `title`, `body`                                                                                                                    |
-| `PATCH /api/admin/adverts/:id`               | Admin: `active` boolean                                                                                                                   |
-| `POST /api/admin/monitor-users`              | Admin: unique six-digit `id`, `name`, `email`, `phone`, initial `password` (12+ characters), `address`, `organization` = `NAFDAC` / `SON` |
+| Method and route                             | Access and input                                                                                                                                                       |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /api/products`                         | Approved manufacturer: `name`, `category`, `description`, `unit`, `regulatory`                                                                                         |
+| `POST /api/batches`                          | Approved manufacturer: `productId`, `number`, `quantity`, `manufactured`, `expires`, `type: "qr"`, optional `qrImageIds` array; agency inherited from company          |
+| `PATCH /api/batches/:id`                     | Owning approved manufacturer: `status` = `active` / `recalled`                                                                                                         |
+| `PATCH /api/codes/:id`                       | Owning approved manufacturer: `blocked` boolean                                                                                                                        |
+| `POST /api/monitor/manufacturers/:id/review` | Assigned agency/admin: `status` = `approved` / `rejected`; rejection requires `reason`                                                                                 |
+| `POST /api/monitor/issue-batch`              | Regulator/admin: `manufacturerId`                                                                                                                                      |
+| `PATCH /api/admin/users/:id`                 | Admin: `status` = `active` / `suspended`                                                                                                                               |
+| `PATCH /api/admin/manufacturers/:id`         | Admin: `status` = `pending` / `approved` / `rejected`                                                                                                                  |
+| `PATCH /api/admin/reports/:id`               | Admin: `status` = `open` / `investigating` / `resolved`                                                                                                                |
+| `POST /api/admin/credits`                    | Admin: `userId`, `amountKobo`, `note`, `idempotencyKey`                                                                                                                |
+| `POST /api/admin/adverts`                    | Admin: `title`, `body`                                                                                                                                                 |
+| `PATCH /api/admin/adverts/:id`               | Admin: one or more of `active`, `title`, `body`; updates are audited                                                                                                   |
+| `POST /api/admin/monitor-users`              | Admin: `name`, `email`, `phone`, initial `password` (12+ characters), `address`, `organization` = `NAFDAC`; optional six-digit `id`, otherwise allocated by the server |
 
-Batch dates use real `YYYY-MM-DD` calendar dates. Expiry must follow manufacture. Quantity is 1–5,000, with exactly one unique code per unit. Duplicate codes roll back the entire batch. Generated values support serials, EAN-13, seals and shape identifiers. Real products need licensed barcode allocations; this implementation does not recognize physical shapes from photographs. Reserved official batch numbers must have been issued to that manufacturer. Privileged status and credit operations write audit records.
+Batch dates use real `YYYY-MM-DD` calendar dates. Expiry must follow manufacture. Quantity is 1–5,000, with exactly one unique QR code per unit. Duplicate codes roll back the entire batch. New batches use QR codes only; legacy non-QR records are retained as history and return Unknown. Reserved official batch numbers must have been issued to that manufacturer. Privileged status and credit operations write audit records.
 
 Provision the first deployment administrator with `npm run admin:create --workspace backend`, setting `ADMIN_EMAIL`, `ADMIN_PASSWORD` (16+ characters), `ADMIN_NAME`, `ADMIN_PHONE`, `ADMIN_ADDRESS` in the backend environment. The command refuses to alter an existing account. Public registration cannot create admins or regulators.
 
@@ -131,3 +131,65 @@ The server verifies the signature, amount, reference, provider and payment state
 Production startup rejects development providers, enabled demo settlement, placeholder secrets and non-HTTPS public API URLs. In production use independently generated secrets, restrict CORS, terminate HTTPS at a trusted proxy, and configure proxy/rate-limit storage deliberately. Current IP limits are held in memory for one API instance; multi-instance deployment needs a shared rate-limit store. Do not expose the development database or use the sample seed in production.
 
 Manufacturer code pagination: `GET /api/manufacturer/codes` accepts optional `cursor` and `batchId` query values. It returns 100 owned codes per page with `nextCursor`. The manufacturer Codes screen can load successive pages.
+
+### QR-only batch approval (6 November 2026)
+
+- `POST /api/manufacturer/qr-images`: approved manufacturer, one PNG/JPEG/WebP QR image, at most 5 MB. Returns `photoId` and exact decoded `value`. Stored images are sanitized and persisted.
+- `POST /api/batches`: optional `qrImageIds` must refer to the manufacturer’s uploads. If absent, generates new QR codes. Every batch starts `pending`.
+- `GET /api/monitor/batches/:id/codes?cursor=...`: assigned agency only; paginated inspection with signed image links.
+- `POST /api/monitor/batches/:id/review`: assigned regulator only, `status: approved|rejected`, reason required for rejection. The decision covers the whole batch, is audited, and notifies its manufacturer. Admin cannot bypass batch approval.
+- Pending/rejected/legacy non-QR codes return Unknown; only approved, activated QR batches can verify as Genuine. Values are case-sensitive; generated VS identifiers tolerate case differences for manual entry. QR URLs are not fetched.
+
+### Manufacturer batch activation
+
+`POST /api/manufacturer/batches/:id/pay` accepts an empty body. Only the approved owning manufacturer can pay. NAFDAC approval and an active batch are required. The server debits the stored `activationFeeKobo`, records a charge/audit event and sets `paidAt` in one transaction. Wallet and batch row locks make retries safe; subsequent calls return `alreadyPaid: true` without a second debit. Insufficient balance returns 402 without partial writes. The client cannot set the amount.
+
+`MANUFACTURER_BATCH_FEE_KOBO` defaults to 100000 and affects newly submitted batches only. Existing batches are migrated with zero fee to avoid retroactive charges. QR results remain Unknown for approved new batches until activation payment; no scan ever debits a buyer wallet.
+
+# Web workflow additions — 26 November 2026
+
+`POST /api/auth/change-password` requires an authenticated session and strict `{currentPassword,newPassword,confirmPassword}` input. The new password must be different, match its confirmation and contain 12–128 characters. A user-row lock serializes changes; wrong current passwords return 403, invalid input 400, and expired/revoked sessions 401. Success clears `mustChangePassword`, revokes all other sessions and records an audit/notification without passwords. New NAFDAC accounts have `mustChangePassword=true`; such sessions can only read their own minimal `/api/state`, change password or log out. The migration also requires password setup for existing NAFDAC officers. Self-service password recovery is not included.
+
+The redesigned Admin workspace also uses `GET /api/admin/overview` (database counts, pending work and recent audit), `GET /api/admin/manufacturers`, `GET /api/admin/verifications`, `GET /api/admin/reports`, and `GET /api/admin/adverts`. All require Admin access. List endpoints return 50 records, total and next cursor; they accept `search` and `cursor`, plus company/report/advert `status` or verification `verdict`. Company and report responses include permitted contact/evidence information. Normal local seeding creates one Admin only; test fixtures are restricted to local `verysure_test`.
+
+- `POST /api/products`: accepts the existing fields plus `sizeValue`, `sizeUnit` (`ml`, `cl`, `l`, `g`, `kg`, `units`), `country`, `ingredients` (`name`, positive decimal-string `quantity`, `unit`), `allergens`, `specialChemicals`, and up to six own `referencePhotoIds`. Omitted new fields have backwards-compatible defaults. Responses/state/history/verification include signed `referencePhotos`.
+- `PATCH /api/products/:id`: full product input, owning approved manufacturer only, no existing batches or scans. `DELETE` at the same path removes only such a draft. Both return 409 for a used product and audit the operation.
+- `POST /api/manufacturer/application`: `{name, rc, category, documentPhotoIds}` for the signed-in manufacturer while pending/rejected. Validates image ownership, sets pending, clears the previous decision and notifies active NAFDAC officers. Approved applications return 409. Documents appear only in the owner's/oversight state.
+- `POST /api/photos`: additionally returns a signed `url`; image validation/storage are unchanged. `GET /api/photos/:id/link` renews the owner's signed picture link.
+- `PATCH /api/reports/:id/status`: existing `status` plus optional `expectedStatus`, internal `note`, nullable `assignedToId`. NAFDAC/Admin only. Stale status returns 409; assignment must target an active NAFDAC/Admin account. Updates create case history/audit records; status changes notify the reporter and new assignments notify the reviewer.
+- `GET /api/reports/:id/history`: oversight or report owner; up to 500 chronological updates. Owner responses omit internal notes, reviewer IDs and assignments. `GET /api/reports/assignees`: oversight-only active reviewer directory.
+- `GET /api/analytics?days=30`: 1–90 days, web roles only. Manufacturer queries are scoped by product ownership. Returns scan/consented-location counts, verdicts, UTC daily counts, all-time product/batch totals and either manufacturer enquiry counts or oversight report counts. No payment data is changed.
+- `GET /api/admin/users?search=&role=&cursor=`: admin only, 50 users/page plus matching total and next cursor; password hashes are never returned.
+- `GET /api/admin/audit?search=&cursor=`: admin only, action/actor/target search, 50 records/page and next cursor.
+
+## Partner dashboards — 27 November 2026
+
+- `GET /api/workspace/overview`: Manufacturer or NAFDAC only. Database totals and recent work; manufacturer queries are restricted to its company/products. Includes pending/approved batches, unanswered company messages or oversight report counts.
+- `GET /api/workspace/products?search=&cursor=`: Manufacturer or NAFDAC. Returns product DTOs with signed picture links and `batchCount`, 50 items/page, `total` and `nextCursor`. Manufacturer ownership is enforced server-side.
+- `GET /api/workspace/batches?search=&status=&cursor=`: same access/scope, `pending|approved|rejected` filter; includes full product DTO, company name, QR count and normalized manufacture/expiry dates.
+- `GET /api/monitor/manufacturers?search=&status=&cursor=`, `/api/monitor/reports?search=&status=&cursor=` and `/api/monitor/verifications?search=&verdict=&cursor=`: NAFDAC-only paginated lists, separate from the Admin-only URLs. Company queries restrict agency to NAFDAC; the single supported regulator has oversight access to reports and scans.
+- `GET /api/manufacturer/messages?search=&status=&cursor=`: owning Manufacturer only, 50 enquiries/page. Optional status is `unanswered|replied`; includes sender name and the company's own reply.
+- `/api/state` includes an exact own-account unread notification count for all roles. Forced password-setup sessions still receive only their minimal own state.
+
+## Mobile journeys — 28 November 2026
+
+- GET /api/mobile/reports, /api/mobile/messages, /api/mobile/notifications and /api/mobile/manufacturers: Consumer/Retailer/Wholesaler only; 50 records/page and nextCursor. Optional cursor/search (100 characters; notifications do not search). Reports/messages/notifications enforce own userId. Company selection exposes only names/IDs of approved companies with active accounts. Own report DTOs omit assignments; message DTOs include company name.
+- GET /api/history?search=&verdict=&cursor= validates inputs, searches all own records, filters GENUINE/FAKE/UNKNOWN and uses stable date/ID ordering. Results include full product/batch details and fresh signed image links. State includes all-time own checks and genuine counts for mobile roles.
+- POST /api/reports accepts QR values up to 2048 characters and optional idempotencyKey (12–100 characters). POST /api/messages also accepts this key and notifies the manufacturer once. Actor/command-namespaced hashed IDs and user-row locks serialize retries. Same content/key returns the existing record; different content returns 409. Existing clients without keys remain compatible. No schema migration is needed.
+- GET /api/photos/:id/link can renew an own upload, an authorised oversight image or a product reference image linked to the buyer's verification. Company documents stay private.
+- Verification returns UNKNOWN with an explanatory reason for expiry, future manufacture dates or inactive manufacturer accounts; it never charges buyers. Existing approval, activation, recall and block rules remain.
+
+## Admin communication endpoints — 30 November 2026
+
+- POST /api/admin/notifications/preview accepts {allUsers,roles} and returns active-account counts by role. POST /api/admin/notifications/send adds title, body and idempotencyKey (12–100 characters), returning broadcast ID and actual recipient count. All require Admin. Choose everyone with roles=[] or one/more of consumer, retailer, wholesaler, manufacturer, monitor (NAFDAC), admin. Unsupported regulator accounts and suspended accounts are excluded.
+- Sending stores a NotificationBroadcast and ordinary per-user Notification rows atomically, in chunks. An actor-row lock and unique actor/request key prevent duplicate delivery. Reusing a key with different content returns 409. Empty audiences return 400. No provider, SMS/email or push notification is invoked.
+- GET /api/admin/notifications/sent?search=&cursor= returns 50 campaigns/page, total, next cursor, author and read count. GET /api/notifications?cursor= returns the authenticated user's own inbox, 50/page; marking read still uses POST /api/notifications/read.
+- Advert POST/PATCH accept optional nullable photoId. New attachments must be the Admin's own non-QR upload. Existing attachments may be retained by another Admin; null removes the picture. State and Admin lists include signed photo URLs. Viewer renewal requires a published advert; an Admin may renew hidden pictures. Existing signed URLs expire normally.
+- Requires migration 20261130000000_admin_communications. Existing records are retained and text-only adverts remain valid.
+
+## Admin wallet directory — 30 November 2026
+
+- `GET /api/admin/wallets?search=&role=&status=&balance=&cursor=`: Admin only; 50 accounts/page, `total` and `nextCursor`. Search name/email or exact Verysure ID. Roles are consumer, retailer, wholesaler, manufacturer, monitor (NAFDAC), admin. Status is active/suspended; balance is funded/empty. Includes name, email, role, account status and wallet balance only. Accounts without wallets remain visible and are explicitly labelled in the interface; unsupported legacy regulator accounts are excluded.
+- `GET /api/admin/wallets/summary` accepts the same filters (without cursor) and returns matching accounts, funded/empty counts and total balance in kobo across all pages. These are stored wallet balances, not revenue or pending deposits. Queries use a repeatable-read transaction for consistent aggregates.
+- `GET /api/admin/wallets/:userId/transactions?type=&cursor=`: Admin only; returns safe account information and 50 ledger rows/page, total and next cursor. Optional type: topup, charge, transfer_in, transfer_out, admin_credit. Amounts retain their signed kobo values. Other users cannot access these administrative URLs; their existing own-wallet endpoints are unchanged.
+- The existing `POST /api/admin/credits` remains the authorised credit action. The redesigned Wallet page retains confirmation, idempotent handling, recipient notification and audit records. No additional migration or payment integration change is required.

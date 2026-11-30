@@ -33,23 +33,27 @@ export const registration = z
       .transform((v) => v.replace(/[\s-]/g, "")),
     password: z.string().min(8).max(128),
     address: text(500),
-    role: z.enum(["consumer", "retailer", "manufacturer"]),
+    role: z.enum(["consumer", "retailer", "wholesaler", "manufacturer"]),
     company: text().optional(),
     rc: text().optional(),
     category: text().optional(),
+    agency: z.literal("NAFDAC").default("NAFDAC"),
   })
   .strict()
   .superRefine((v, c) => {
-    if ((v.role === "retailer" || v.role === "manufacturer") && !v.company)
+    if (
+      ["retailer", "wholesaler", "manufacturer"].includes(v.role) &&
+      !v.company
+    )
       c.addIssue({
         code: "custom",
         path: ["company"],
         message: "Company name is required",
       });
-    if (v.role === "manufacturer" && (!v.rc || !v.category))
+    if (v.role === "manufacturer" && (!v.rc || !v.category || !v.agency))
       c.addIssue({
         code: "custom",
         path: ["rc"],
-        message: "CAC / RC and category are required",
+        message: "CAC / RC, category and certifying agency are required",
       });
   });

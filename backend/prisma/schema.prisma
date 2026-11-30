@@ -10,6 +10,7 @@ datasource db {
 enum Role {
   consumer
   retailer
+  wholesaler
   manufacturer
   monitor
   admin
@@ -33,6 +34,7 @@ enum Verdict {
   UNKNOWN
 }
 enum CodeType {
+  qr
   serial
   barcode
   seal
@@ -61,6 +63,7 @@ model User {
   email String @unique
   phone String @unique
   passwordHash String
+  mustChangePassword Boolean @default(false)
   address String
   role Role
   status AccountStatus @default(active)
@@ -79,10 +82,12 @@ model User {
   reports Report[]
   messages Message[]
   notifications Notification[]
+  broadcasts NotificationBroadcast[]
   payments Payment[]
   photos Photo[]
   transfers Transfer[]
   auditLogs AuditLog[]
+  reportUpdates ReportUpdate[]
   @@index([role, status])
 }
 model Session {
@@ -112,11 +117,13 @@ model Manufacturer {
   name String
   rc String @unique
   category String
+  agency String @default("NAFDAC")
   status ManufacturerStatus @default(pending)
   approval String? @unique
   reason String?
   approvedBy String?
   approvedAt DateTime?
+  documentPhotoIds String[] @default([])
   products Product[]
   messages Message[]
   issuedBatches IssuedBatch[]
@@ -131,6 +138,13 @@ model Product {
   description String
   unit String
   regulatory String
+  sizeValue String @default("")
+  sizeUnit String @default("")
+  country String @default("")
+  ingredients Json @default("[]")
+  allergens String @default("")
+  specialChemicals String @default("")
+  referencePhotoIds String[] @default([])
   createdAt DateTime @default(now())
   batches Batch[]
   verifications Verification[]
@@ -145,6 +159,13 @@ model Batch {
   manufactured DateTime @db.Date
   expires DateTime @db.Date
   status BatchStatus @default(active)
+  agency String @default("NAFDAC")
+  approvalStatus ManufacturerStatus @default(pending)
+  reviewReason String?
+  reviewedBy String?
+  reviewedAt DateTime?
+  activationFeeKobo Int @default(100000)
+  paidAt DateTime?
   createdAt DateTime @default(now())
   codes ProductCode[]
   verifications Verification[]
@@ -156,6 +177,8 @@ model ProductCode {
   batch Batch @relation(fields: [batchId], references: [id])
   type CodeType
   blocked Boolean @default(false)
+  photoId String?
+  photo Photo? @relation(fields: [photoId], references: [id])
   @@index([batchId])
 }
 model Wallet {
@@ -229,8 +252,11 @@ model Photo {
   user User @relation(fields: [userId], references: [id])
   storageKey String @unique
   data Bytes?
+  qrValue String?
   createdAt DateTime @default(now())
   reports Report[]
+  productCodes ProductCode[]
+  adverts Advert[]
 }
 model Report {
   id String @id @default(uuid())
@@ -244,9 +270,23 @@ model Report {
   latitude Float?
   longitude Float?
   status ReportStatus @default(open)
+  assignedToId String?
+  updates ReportUpdate[]
   createdAt DateTime @default(now())
   @@index([userId, createdAt])
   @@index([status, createdAt])
+}
+model ReportUpdate {
+  id String @id @default(uuid())
+  reportId String
+  report Report @relation(fields: [reportId], references: [id], onDelete: Cascade)
+  actorId String
+  actor User @relation(fields: [actorId], references: [id])
+  status ReportStatus
+  note String @default("")
+  assignedToId String?
+  createdAt DateTime @default(now())
+  @@index([reportId, createdAt])
 }
 model Message {
   id String @id @default(uuid())
@@ -268,14 +308,34 @@ model Notification {
   title String
   body String
   read Boolean @default(false)
+  broadcastId String?
+  broadcast NotificationBroadcast? @relation(fields: [broadcastId], references: [id], onDelete: SetNull)
   createdAt DateTime @default(now())
   @@index([userId, read, createdAt])
+  @@index([broadcastId, read])
+}
+model NotificationBroadcast {
+  id String @id @default(uuid())
+  createdBy String
+  author User @relation(fields: [createdBy], references: [id])
+  idempotencyKey String
+  title String
+  body String
+  allUsers Boolean @default(false)
+  roles Role[]
+  recipientCount Int @default(0)
+  createdAt DateTime @default(now())
+  notifications Notification[]
+  @@unique([createdBy, idempotencyKey])
+  @@index([createdAt])
 }
 model Advert {
   id String @id @default(uuid())
   title String
   body String
   active Boolean @default(true)
+  photoId String?
+  photo Photo? @relation(fields: [photoId], references: [id], onDelete: SetNull)
   createdAt DateTime @default(now())
 }
 model IssuedBatch {

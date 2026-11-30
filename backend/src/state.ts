@@ -3,6 +3,8 @@ import type { FastifyInstance } from "fastify";
 import { authenticate } from "./auth.js";
 import { config } from "./config.js";
 import { signPhoto } from "./security.js";
+import { productDto } from "./workspace.js";
+import { z } from "zod";
 export const publicUserSelect = {
   id: true,
   name: true,
@@ -14,6 +16,7 @@ export const publicUserSelect = {
   company: true,
   organization: true,
   locationEnabled: true,
+  mustChangePassword: true,
 } as const;
 export function verificationDto(v: {
   createdAt: Date;
@@ -31,13 +34,41 @@ export function verificationDto(v: {
         : undefined,
   };
 }
-function photoUrl(photoId: string) {
+export function photoUrl(photoId: string) {
   const expires = Math.floor(Date.now() / 1000) + 600;
   return `${config.PUBLIC_API_URL}/api/photos/${photoId}?expires=${expires}&signature=${signPhoto(photoId, expires)}`;
 }
 export async function stateRoutes(app: FastifyInstance) {
   app.get("/api/state", { preHandler: authenticate }, async (req) => {
     const actor = req.actor;
+    if (actor.mustChangePassword) {
+      const user = await db.user.findUniqueOrThrow({
+        where: { id: actor.id },
+        select: publicUserSelect,
+      });
+      return {
+        actorId: actor.id,
+        users: [user],
+        manufacturers: [],
+        products: [],
+        batches: [],
+        codes: [],
+        wallets: {},
+        transactions: [],
+        reports: [],
+        messages: [],
+        notifications: [],
+        payments: [],
+        adverts: [],
+        issuedBatches: [],
+        verifications: [],
+        manufacturerBatchFeeKobo: config.MANUFACTURER_BATCH_FEE_KOBO,
+        paymentProvider: config.PAYMENT_PROVIDER,
+        demoOtp: false,
+        demoPayments: false,
+        paymentTestMode: false,
+      };
+    }
     const admin = actor.role === "admin";
     const monitor = actor.role === "monitor";
     const oversight = admin || monitor;
@@ -66,7 +97,11 @@ export async function stateRoutes(app: FastifyInstance) {
       take: 500,
     });
     const batches = await db.batch.findMany({
-      where: { productId: { in: products.map((p) => p.id) } },
+      where: {
+        productId: { in: products.map((p) => p.id) },
+        ...(monitor ? { agency: actor.organization || "" } : {}),
+      },
+      include: { _count: { select: { codes: { where: { type: "qr" } } } } },
       ...recent,
     });
     const [
@@ -99,7 +134,9 @@ export async function stateRoutes(app: FastifyInstance) {
       }),
       db.manufacturer.findMany({
         where: oversight
-          ? {}
+          ? monitor
+            ? { agency: actor.organization || "" }
+            : {}
           : {
               OR: [
                 { status: "approved" },
@@ -136,6 +173,14 @@ export async function stateRoutes(app: FastifyInstance) {
         ...recent,
       }),
     ]);
+    const ownVerdicts =
+      !oversight && !manufacturer
+        ? await db.verification.groupBy({
+            by: ["verdict"],
+            where: { userId: actor.id },
+            _count: true,
+          })
+        : [];
     const stats = admin
       ? {
           users: await db.user.count(),
@@ -144,10 +189,21 @@ export async function stateRoutes(app: FastifyInstance) {
           verifications: await db.verification.count(),
           reports: await db.report.count(),
           openReports: await db.report.count({ where: { status: "open" } }),
+          unreadNotifications: await db.notification.count({
+            where: { userId: actor.id, read: false },
+          }),
         }
-      : undefined;
+      : {
+          checks: ownVerdicts.reduce((total, item) => total + item._count, 0),
+          genuine:
+            ownVerdicts.find((item) => item.verdict === "GENUINE")?._count ?? 0,
+          unreadNotifications: await db.notification.count({
+            where: { userId: actor.id, read: false },
+          }),
+        };
     return {
       actorId: actor.id,
+      manufacturerBatchFeeKobo: config.MANUFACTURER_BATCH_FEE_KOBO,
       paymentProvider: config.PAYMENT_PROVIDER,
       paymentTestMode:
         config.PAYMENT_PROVIDER === "paystack" &&
@@ -162,17 +218,28 @@ export async function stateRoutes(app: FastifyInstance) {
         name: m.name,
         rc: m.rc,
         category: m.category,
+        agency: m.agency,
         status: m.status,
         approval: m.approval,
         reason: oversight || m.id === actor.id ? m.reason : undefined,
+        documentPhotoIds:
+          oversight || m.id === actor.id ? m.documentPhotoIds : undefined,
+        documents:
+          oversight || m.id === actor.id
+            ? m.documentPhotoIds.map(photoUrl)
+            : undefined,
       })),
-      products,
-      batches: batches.map((b) => ({
+      products: products.map(productDto),
+      batches: batches.map(({ _count, ...b }) => ({
         ...b,
+        qrCount: _count.codes,
         manufactured: b.manufactured.toISOString().slice(0, 10),
         expires: b.expires.toISOString().slice(0, 10),
       })),
-      codes,
+      codes: codes.map((code) => ({
+        ...code,
+        photo: code.photoId ? photoUrl(code.photoId) : undefined,
+      })),
       wallets: { [actor.id]: wallet },
       verifications: verifications.map(verificationDto),
       transactions: transactions.map(({ createdAt, ...t }) => ({
@@ -182,6 +249,7 @@ export async function stateRoutes(app: FastifyInstance) {
       reports: reports.map(
         ({ createdAt, latitude, longitude, photoId, ...r }) => ({
           ...r,
+          assignedToId: oversight ? r.assignedToId : undefined,
           date: createdAt.toISOString(),
           photo: photoId ? photoUrl(photoId) : undefined,
           location:
@@ -202,15 +270,47 @@ export async function stateRoutes(app: FastifyInstance) {
         ...p,
         date: createdAt.toISOString(),
       })),
-      adverts,
+      adverts: adverts.map((item) => ({
+        ...item,
+        photo: item.photoId ? photoUrl(item.photoId) : undefined,
+      })),
       issuedBatches,
     };
   });
   app.get("/api/history", { preHandler: authenticate }, async (req) => {
-    const query = req.query as { cursor?: string };
+    const query = z
+      .object({
+        cursor: z.string().uuid().optional(),
+        search: z.string().trim().max(100).default(""),
+        verdict: z.enum(["GENUINE", "FAKE", "UNKNOWN"]).optional(),
+      })
+      .parse(req.query);
     const rows = await db.verification.findMany({
-      where: { userId: req.actor.id },
-      orderBy: { createdAt: "desc" },
+      where: {
+        userId: req.actor.id,
+        ...(query.verdict ? { verdict: query.verdict } : {}),
+        ...(query.search
+          ? {
+              OR: [
+                {
+                  code: {
+                    contains: query.search,
+                    mode: "insensitive" as const,
+                  },
+                },
+                {
+                  product: {
+                    name: {
+                      contains: query.search,
+                      mode: "insensitive" as const,
+                    },
+                  },
+                },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 51,
       include: { product: { include: { manufacturer: true } }, batch: true },
       ...(query.cursor ? { cursor: { id: query.cursor }, skip: 1 } : {}),
@@ -221,15 +321,7 @@ export async function stateRoutes(app: FastifyInstance) {
         details:
           product && batch
             ? {
-                product: {
-                  id: product.id,
-                  manufacturerId: product.manufacturerId,
-                  name: product.name,
-                  category: product.category,
-                  description: product.description,
-                  unit: product.unit,
-                  regulatory: product.regulatory,
-                },
+                product: productDto(product),
                 batch: {
                   ...batch,
                   manufactured: batch.manufactured.toISOString().slice(0, 10),

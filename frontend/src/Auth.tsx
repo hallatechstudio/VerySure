@@ -2,14 +2,28 @@ import React, { useState } from "react";
 import { View, Text, ScrollView, Pressable } from "react-native";
 import { useStore } from "./store";
 import { api } from "./api";
-import { Role, roles } from "./domain";
+import { Role, roles, money } from "./domain";
 import { Brand, Button, C, Field, Icon, S } from "./theme";
-export function Auth() {
-  const { login, register, busy, storageError } = useStore();
+import { SampleProduct } from "./SampleProduct";
+export function Auth({
+  dashboard = false,
+  initialStep = "welcome",
+  onBack,
+  loginOnly = false,
+}: {
+  dashboard?: boolean;
+  initialStep?: "welcome" | "login" | "register";
+  onBack?: () => void;
+  loginOnly?: boolean;
+}) {
+  const { login, register, busy, storageError, manufacturerBatchFeeKobo } =
+    useStore();
   const [step, setStep] = useState<
     "welcome" | "role" | "register" | "otp" | "login"
-  >("welcome");
-  const [role, setRole] = useState<Role>("consumer");
+  >(loginOnly ? "login" : initialStep);
+  const [role, setRole] = useState<Role>(
+    dashboard ? "manufacturer" : "consumer",
+  );
   const [form, setForm] = useState<Record<string, string>>({});
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
@@ -42,11 +56,15 @@ export function Auth() {
         password: form.password,
         address: form.address,
         role,
-        ...(["retailer", "manufacturer"].includes(role)
+        ...(["retailer", "wholesaler", "manufacturer"].includes(role)
           ? { company: form.company }
           : {}),
         ...(role === "manufacturer"
-          ? { rc: form.rc, category: form.category }
+          ? {
+              rc: form.rc,
+              category: form.category,
+              agency: "NAFDAC",
+            }
           : {}),
       };
       setChallenge(await api("/api/auth/request-code", "POST", payload));
@@ -90,65 +108,81 @@ export function Auth() {
                 { fontSize: 47, lineHeight: 51, letterSpacing: -2.4 },
               ]}
             >
-              Know it’s genuine{"\n"}before money{"\n"}changes hands
+              {dashboard
+                ? "Your brand.\nYour oversight.\nOne workspace"
+                : "Know it’s genuine\nbefore money\nchanges hands"}
               <Text style={{ color: C.red }}>.</Text>
             </Text>
             <Text style={S.text}>
-              One scan connects consumers, retailers, manufacturers and
-              regulators. Buy with confidence, wherever you shop.
+              {dashboard
+                ? "A dedicated workspace for manufacturers, certifying bodies and platform administrators."
+                : "Free QR verification for consumers, retailers and wholesalers. Know more about the products you buy and sell."}
             </Text>
           </View>
           <Button
-            title="Start verifying"
+            title={dashboard ? "Register your company" : "Create account"}
             icon="arrow-forward"
-            onPress={() => next("role")}
+            onPress={() => next(dashboard ? "register" : "role")}
           />
           <Button
             secondary
             title="Log in to your account"
             onPress={() => next("login")}
           />
-          <View
-            style={[
-              S.card,
-              { padding: 0, overflow: "hidden", marginVertical: 10 },
-            ]}
-          >
+          {!dashboard && <SampleProduct />}
+          {dashboard && (
             <View
-              style={{
-                padding: 18,
-                backgroundColor: C.green,
-                flexDirection: "row",
-                gap: 10,
-              }}
+              style={[
+                S.card,
+                { padding: 0, overflow: "hidden", marginVertical: 10 },
+              ]}
             >
-              <Icon name="shield-checkmark-outline" color="white" size={30} />
-              <View style={{ flex: 1 }}>
-                <Text style={[S.h3, { color: "white" }]}>
-                  Verify before you buy
-                </Text>
-                <Text style={[S.small, { color: "#D5E9DB" }]}>
-                  A SMALL CHECK. MORE CERTAINTY.
+              <View
+                style={{
+                  padding: 18,
+                  backgroundColor: C.green,
+                  flexDirection: "row",
+                  gap: 10,
+                }}
+              >
+                <Icon name="shield-checkmark-outline" color="white" size={30} />
+                <View style={{ flex: 1 }}>
+                  <Text style={[S.h3, { color: "white" }]}>
+                    Verify before you buy
+                  </Text>
+                  <Text style={[S.small, { color: "#D5E9DB" }]}>
+                    A SMALL CHECK. MORE CERTAINTY.
+                  </Text>
+                </View>
+              </View>
+              <View style={{ padding: 20, gap: 14 }}>
+                <Text style={S.h2}>From production to approval.</Text>
+                <Text style={S.text}>
+                  Register products, generate or upload QR codes and submit
+                  batches for NAFDAC review. Manufacturers pay{" "}
+                  {money(manufacturerBatchFeeKobo)} per new approved batch to
+                  activate its codes. Scanning stays free. NAFDAC and admin
+                  accounts are provisioned by an administrator.
                 </Text>
               </View>
             </View>
-            <View style={{ padding: 20, gap: 14 }}>
-              <Text style={S.h2}>Your first 10 scans are free.</Text>
-              <Text style={S.text}>
-                Then ₦10 per verification, charged from your Verysure wallet.
-              </Text>
-            </View>
-          </View>
+          )}
         </>
       ) : (
         <>
-          <Pressable
-            onPress={() => next(step === "otp" ? "register" : "welcome")}
-            style={S.row}
-          >
-            <Icon name="arrow-back" size={18} />
-            <Text style={S.small}>Back</Text>
-          </Pressable>
+          {!loginOnly && (
+            <Pressable
+              onPress={() => {
+                if (step === "otp") next("register");
+                else if (onBack) onBack();
+                else next("welcome");
+              }}
+              style={S.row}
+            >
+              <Icon name="arrow-back" size={18} />
+              <Text style={S.small}>Back</Text>
+            </Pressable>
+          )}
           <View style={{ gap: 10 }}>
             <Text style={S.eyebrow}>
               {step === "login"
@@ -161,7 +195,9 @@ export function Auth() {
                 : step === "otp"
                   ? "Check your code."
                   : step === "login"
-                    ? "Good to see you."
+                    ? loginOnly
+                      ? "Administrator sign in."
+                      : "Good to see you."
                     : "Create your account."}
             </Text>
             <Text style={S.text}>
@@ -170,7 +206,9 @@ export function Auth() {
                 : step === "otp"
                   ? "Enter your six-digit verification code. It expires after five minutes."
                   : step === "login"
-                    ? "Sign in with your email or phone and password."
+                    ? dashboard
+                      ? "Sign in with your email or phone and password. Your account opens the workspace you have access to."
+                      : "Sign in with your email or phone and password."
                     : "A few details. A safer way to shop."}
             </Text>
           </View>
@@ -179,7 +217,7 @@ export function Auth() {
               <View style={{ gap: 10 }}>
                 {roles
                   .filter((r) =>
-                    ["consumer", "retailer", "manufacturer"].includes(r.value),
+                    ["consumer", "retailer", "wholesaler"].includes(r.value),
                   )
                   .map((r) => (
                     <Pressable
@@ -216,8 +254,8 @@ export function Auth() {
                   ))}
               </View>
               <Text style={S.small}>
-                Regulator and administrator accounts are provisioned by
-                authorized administrators.
+                Manufacturers, regulators and administrators use the web
+                dashboard.
               </Text>
               <Button
                 title="Continue"
@@ -241,12 +279,18 @@ export function Auth() {
                   ? "Residential address"
                   : "Business address",
               )}
-              {["retailer", "manufacturer"].includes(role) &&
+              {["retailer", "wholesaler", "manufacturer"].includes(role) &&
                 field("company", "Company name")}
               {role === "manufacturer" && (
                 <>
                   {field("rc", "CAC / RC number")}
                   {field("category", "Product category")}
+                  <Text style={S.h3}>Your certifying body</Text>
+                  <Text style={S.small}>
+                    All QR batches from your company will be sent to this
+                    agency.
+                  </Text>
+                  <Text style={S.h3}>NAFDAC</Text>
                 </>
               )}
               <Button
@@ -302,11 +346,17 @@ export function Auth() {
                 autoComplete: "current-password",
               })}
               <Button title="Log in" onPress={submit} busy={busy} />
-              <Pressable onPress={() => next("role")}>
-                <Text style={[S.text, { textAlign: "center" }]}>
-                  New to Verysure? Create an account
-                </Text>
-              </Pressable>
+              {!loginOnly && (
+                <Pressable
+                  onPress={() => next(dashboard ? "register" : "role")}
+                >
+                  <Text style={[S.text, { textAlign: "center" }]}>
+                    {dashboard
+                      ? "New business? Register your company"
+                      : "New to Verysure? Create an account"}
+                  </Text>
+                </Pressable>
+              )}
             </>
           )}
           {!!error && (

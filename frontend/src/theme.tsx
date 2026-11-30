@@ -1,6 +1,7 @@
 import React from "react";
 import {
   ActivityIndicator,
+  Image,
   Pressable,
   StyleSheet,
   Text,
@@ -270,18 +271,12 @@ export function Empty({
 export function Brand() {
   return (
     <View style={S.row}>
-      <View
-        style={{
-          width: 34,
-          height: 39,
-          borderRadius: 11,
-          backgroundColor: C.red,
-          justifyContent: "center",
-          alignItems: "center",
-        }}
-      >
-        <Icon name="shield-checkmark" color="white" size={23} />
-      </View>
+      <Image
+        source={require("../assets/logo-mark.png")}
+        accessibilityLabel="Verysure logo"
+        resizeMode="contain"
+        style={{ width: 42, height: 42 }}
+      />
       <View>
         <Text style={[S.h2, { fontSize: 22, letterSpacing: -1 }]}>
           Verysure<Text style={{ color: C.red }}>.</Text>

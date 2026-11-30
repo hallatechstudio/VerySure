@@ -37,41 +37,70 @@ export async function verifyProduct(
         );
         return existing;
       }
-      const wallet = await tx.wallet.findUniqueOrThrow({ where: { userId } });
-      const charge = wallet.freeUsed < 10 ? 0 : 1000;
-      const debit = await tx.wallet.updateMany({
-        where: { userId, balanceKobo: { gte: charge } },
-        data: {
-          balanceKobo: { decrement: charge },
-          ...(charge === 0 ? { freeUsed: { increment: 1 } } : {}),
+      const include = {
+        batch: {
+          include: {
+            product: {
+              include: {
+                manufacturer: {
+                  include: { user: { select: { status: true } } },
+                },
+              },
+            },
+          },
         },
-      });
-      requireValue(
-        debit.count === 1,
-        "Your wallet balance is low. Top up to continue verifying.",
-        402,
-      );
-      const record = await tx.productCode.findUnique({
-        where: { value: code },
-        include: {
-          batch: { include: { product: { include: { manufacturer: true } } } },
-        },
-      });
+      } as const;
+      const record =
+        (await tx.productCode.findUnique({
+          where: { value: code },
+          include,
+        })) ??
+        (/^VS-[A-Z0-9-]+$/i.test(code)
+          ? await tx.productCode.findUnique({
+              where: { value: code.toUpperCase() },
+              include,
+            })
+          : null);
       let verdict: "GENUINE" | "FAKE" | "UNKNOWN" = "UNKNOWN";
       let reason =
         "This code is not registered. Authenticity cannot be confirmed.";
       if (record) {
-        reason = record.blocked
-          ? "This product code has been blocked."
-          : record.batch.status === "recalled"
-            ? "This production batch has been recalled."
-            : record.batch.product.manufacturer.status !== "approved"
-              ? "The manufacturer is not approved."
-              : "";
-        verdict = reason ? "FAKE" : "GENUINE";
-        if (!reason)
+        if (record.type !== "qr") {
           reason =
-            "This code matches a registered product from an approved manufacturer.";
+            "This is a legacy non-QR code. Ask the manufacturer for its approved QR verification code.";
+        } else if (record.batch.approvalStatus !== "approved") {
+          reason =
+            "This QR batch has not been approved by its assigned regulatory body. Authenticity cannot yet be confirmed.";
+        } else if (record.batch.expires.getTime() + 86400000 <= Date.now()) {
+          reason =
+            "This production batch has expired. Do not use this product.";
+        } else if (record.batch.manufactured.getTime() > Date.now()) {
+          reason =
+            "This batch's manufacture date is in the future. Authenticity cannot yet be confirmed.";
+        } else if (record.batch.product.manufacturer.user.status !== "active") {
+          reason =
+            "This manufacturer's account is not currently active. Authenticity cannot be confirmed.";
+        } else if (
+          record.batch.activationFeeKobo > 0 &&
+          !record.batch.paidAt &&
+          !record.blocked &&
+          record.batch.status !== "recalled"
+        ) {
+          reason =
+            "The manufacturer has not activated this approved QR batch yet. Verification remains free; please contact the manufacturer.";
+        } else {
+          reason = record.blocked
+            ? "This product code has been blocked."
+            : record.batch.status === "recalled"
+              ? "This production batch has been recalled."
+              : record.batch.product.manufacturer.status !== "approved"
+                ? "The manufacturer is not approved."
+                : "";
+          verdict = reason ? "FAKE" : "GENUINE";
+          if (!reason)
+            reason =
+              "This code matches a registered product from an approved manufacturer.";
+        }
       }
       const verification = await tx.verification.create({
         data: {
@@ -80,23 +109,13 @@ export async function verifyProduct(
           idempotencyKey,
           verdict,
           reason,
-          chargedKobo: charge,
+          chargedKobo: 0,
           productId: record?.batch.productId,
           batchId: record?.batchId,
           latitude: location?.latitude,
           longitude: location?.longitude,
         },
       });
-      if (charge)
-        await tx.walletTransaction.create({
-          data: {
-            userId,
-            type: "charge",
-            amountKobo: -charge,
-            note: "Product verification",
-            reference: verification.id,
-          },
-        });
       return verification;
     },
     { timeout: 15000 },

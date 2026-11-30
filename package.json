@@ -7,10 +7,10 @@
     "backend"
   ],
   "scripts": {
-    "start": "npm start --workspace frontend",
-    "android": "npm run android --workspace frontend",
-    "ios": "npm run ios --workspace frontend",
-    "web": "npm run web --workspace frontend",
+    "start": "npm start --workspace frontend --",
+    "android": "npm run android --workspace frontend --",
+    "ios": "npm run ios --workspace frontend --",
+    "web": "npm run web --workspace frontend --",
     "dev:backend": "npm run dev --workspace backend",
     "build:backend": "npm run build --workspace backend",
     "db:generate": "npm run db:generate --workspace backend",

@@ -12,50 +12,49 @@ import {
 import * as ImagePicker from "expo-image-picker";
 import * as Location from "expo-location";
 import { useStore } from "./store";
-import { api, uploadPhoto } from "./api";
-import { Verification } from "./domain";
+import { uploadPhoto } from "./api";
+import {
+  Verification,
+  type Report,
+  type Message,
+  type Notification,
+  uid,
+  money,
+} from "./domain";
+import { useMobileList } from "./mobileData";
+import { MobileListFooter } from "./MobileListFooter";
+import { ReportHistory } from "./ReportHistory";
+import { ChangePassword } from "./ChangePassword";
 import { bestEffortLocation } from "./device";
 import { Badge, Button, C, Empty, Field, Icon, S } from "./theme";
+import { ReportPhoto } from "./ReportPhoto";
 export function History({ onOpen }: { onOpen: (v: Verification) => void }) {
-  const { state, user } = useStore();
+  const { user } = useStore();
+  const isRetailer = ["retailer", "wholesaler"].includes(user!.role);
   const [filter, setFilter] = useState("ALL");
   const [query, setQuery] = useState("");
-  const [extra, setExtra] = useState<Verification[]>([]);
-  const [hasMore, setHasMore] = useState(
-    state.verifications.filter((v) => v.userId === user!.id).length === 100,
-  );
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState("");
-  const own = state.verifications.filter((v) => v.userId === user!.id);
-  const all = [...own, ...extra.filter((v) => !own.some((x) => x.id === v.id))];
-  const list = all.filter(
-    (v) =>
-      (filter === "ALL" || v.verdict === filter) &&
-      `${v.code} ${state.products.find((p) => p.id === v.productId)?.name || ""}`
-        .toLowerCase()
-        .includes(query.toLowerCase()),
-  );
-  async function more() {
-    setLoading(true);
-    try {
-      const data = await api<{
-        items: Verification[];
-        nextCursor: string | null;
-      }>(`/api/history?cursor=${encodeURIComponent(all[all.length - 1].id)}`);
-      setExtra((prev) => [...prev, ...data.items]);
-      setHasMore(!!data.nextCursor);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }
+  const records = useMobileList<Verification>("/api/history", {
+    search: query,
+    verdict: filter === "ALL" ? "" : filter,
+  });
+  const list = records.items;
   return (
     <View style={{ gap: 20 }}>
-      <Text style={S.h1}>Your checks,{"\n"}all in one place.</Text>
+      <Text style={S.h1}>
+        {isRetailer
+          ? "Your stock\nverification record."
+          : "Your checks,\nall in one place."}
+      </Text>
+      {isRetailer && (
+        <Text style={S.text}>
+          Review the product codes checked for your business before accepting or
+          selling stock.
+        </Text>
+      )}
       <Field
-        label="Search verifications"
+        label={isRetailer ? "Search stock checks" : "Search verifications"}
         placeholder="Product name or code"
+        maxLength={100}
         value={query}
         onChangeText={setQuery}
       />
@@ -77,8 +76,12 @@ export function History({ onOpen }: { onOpen: (v: Verification) => void }) {
       {!list.length ? (
         <Empty
           icon="time-outline"
-          title="No checks here yet"
-          body="Try verifying your first product, or change your search."
+          title={isRetailer ? "No stock checks here yet" : "No checks here yet"}
+          body={
+            isRetailer
+              ? "Verify a product from your stock, or change your search."
+              : "Try verifying your first product, or change your search."
+          }
         />
       ) : (
         list.map((v) => (
@@ -87,35 +90,31 @@ export function History({ onOpen }: { onOpen: (v: Verification) => void }) {
               <Badge text={v.verdict} />
               <Icon name="chevron-forward" size={16} />
             </View>
-            <Text style={S.h3}>
-              {state.products.find((p) => p.id === v.productId)?.name || v.code}
-            </Text>
+            <Text style={S.h3}>{v.details?.product.name || v.code}</Text>
             <Text style={S.small}>{v.code}</Text>
             <View style={S.between}>
               <Text style={S.small}>
                 {new Date(v.date).toLocaleDateString()}
               </Text>
               <Text style={S.small}>
-                {v.chargedKobo ? "₦10.00" : "Free scan"}
+                {v.chargedKobo ? money(v.chargedKobo) : "Free scan"}
               </Text>
             </View>
           </Pressable>
         ))
       )}
-      {hasMore && (
-        <Button
-          secondary
-          title="Load older verifications"
-          onPress={more}
-          busy={loading}
-        />
-      )}
-      <Text style={S.text}>{error}</Text>
+      <MobileListFooter
+        list={records}
+        label={
+          isRetailer ? "Load older stock checks" : "Load older verifications"
+        }
+      />
     </View>
   );
 }
 export function Reports({ prefill }: { prefill?: Verification }) {
   const { state, user, request } = useStore();
+  const isRetailer = ["retailer", "wholesaler"].includes(user!.role);
   const [product, setProduct] = useState(
     prefill?.details?.product.name ||
       state.products.find((p) => p.id === prefill?.productId)?.name ||
@@ -129,6 +128,10 @@ export function Reports({ prefill }: { prefill?: Verification }) {
   const [submitError, setSubmitError] = useState("");
   const [validationAttempted, setValidationAttempted] = useState(false);
   const submitting = useRef(false);
+  const records = useMobileList<Report>("/api/mobile/reports");
+  const attempt = useRef<
+    { signature: string; key: string; photoId?: string } | undefined
+  >(undefined);
   async function attach(camera: boolean) {
     try {
       const permission = camera
@@ -169,22 +172,35 @@ export function Reports({ prefill }: { prefill?: Verification }) {
     submitting.current = true;
     setBusy(true);
     try {
+      const signature = JSON.stringify([
+        product.trim(),
+        code.trim(),
+        description.trim(),
+        photo,
+      ]);
+      if (attempt.current?.signature !== signature)
+        attempt.current = { signature, key: uid() };
+      const submission = attempt.current!;
       const location = user!.locationEnabled
         ? await bestEffortLocation()
         : undefined;
-      const photoId = photo ? (await uploadPhoto(photo)).photoId : undefined;
+      if (photo && !submission.photoId)
+        submission.photoId = (await uploadPhoto(photo)).photoId;
+      const photoId = submission.photoId;
       const report = await request<{ id: string }>("/api/reports", "POST", {
         product: product.trim(),
         code: code.trim(),
         description: description.trim(),
         photoId,
         location,
+        idempotencyKey: submission.key,
       });
       setProduct("");
       setCode("");
       setDescription("");
       setPhoto(undefined);
       setValidationAttempted(false);
+      attempt.current = undefined;
       const confirmation = `Report submitted for regulator review. Reference: ${report.id.slice(0, 8)}. You can follow its status below.`;
       setFeedback(confirmation);
       if (Platform.OS !== "web") Alert.alert("Report submitted", confirmation);
@@ -200,19 +216,31 @@ export function Reports({ prefill }: { prefill?: Verification }) {
   return (
     <View style={{ gap: 20 }}>
       <View>
-        <Text style={S.eyebrow}>HELP PROTECT YOUR COMMUNITY</Text>
+        <Text style={S.eyebrow}>
+          {isRetailer
+            ? "PROTECT YOUR CUSTOMERS AND YOUR BUSINESS"
+            : "HELP PROTECT YOUR COMMUNITY"}
+        </Text>
         <Text style={[S.h1, { marginTop: 8 }]}>
-          See something?{"\n"}Say something.
+          {isRetailer
+            ? "Report\nsuspicious stock."
+            : "See something?\nSay something."}
         </Text>
       </View>
       <Text style={S.text}>
-        Tell us about a suspicious product. Include the seller, location and
-        what looked unusual.
+        {isRetailer
+          ? "Tell us which stock looks suspicious. Include the supplier or seller, delivery details and what looked unusual."
+          : "Tell us about a suspicious product. Include the seller, location and what looked unusual."}
       </Text>
       <View style={S.card}>
         <Field
-          label="Product name (required)"
+          label={
+            isRetailer
+              ? "Stock / product name (required)"
+              : "Product name (required)"
+          }
           value={product}
+          editable={!busy}
           onChangeText={setProduct}
           maxLength={200}
           style={
@@ -229,13 +257,24 @@ export function Reports({ prefill }: { prefill?: Verification }) {
         <Field
           label="Product code (optional)"
           value={code}
+          editable={!busy}
           onChangeText={setCode}
-          maxLength={150}
+          maxLength={2048}
         />
         <Field
-          label="What happened? (required)"
+          label={
+            isRetailer
+              ? "Stock concern / delivery details (required)"
+              : "What happened? (required)"
+          }
           multiline
+          placeholder={
+            isRetailer
+              ? "For example: bottles arrived with broken seals. Include the supplier and delivery details."
+              : "Describe what looked unusual about the product."
+          }
           value={description}
+          editable={!busy}
           onChangeText={setDescription}
           maxLength={5000}
           style={
@@ -261,12 +300,18 @@ export function Reports({ prefill }: { prefill?: Verification }) {
         </Text>
         <View style={S.row}>
           <View style={{ flex: 1 }}>
-            <Button secondary title="Take photo" onPress={() => attach(true)} />
+            <Button
+              secondary
+              title="Take photo"
+              disabled={busy}
+              onPress={() => attach(true)}
+            />
           </View>
           <View style={{ flex: 1 }}>
             <Button
               secondary
               title="Choose photo"
+              disabled={busy}
               onPress={() => attach(false)}
             />
           </View>
@@ -277,7 +322,7 @@ export function Reports({ prefill }: { prefill?: Verification }) {
               source={{ uri: photo }}
               style={{ height: 180, borderRadius: 12 }}
             />
-            <Pressable onPress={() => setPhoto(undefined)}>
+            <Pressable disabled={busy} onPress={() => setPhoto(undefined)}>
               <Text style={[S.small, { color: C.red }]}>Remove photo</Text>
             </Pressable>
           </View>
@@ -293,10 +338,9 @@ export function Reports({ prefill }: { prefill?: Verification }) {
           </Text>
         )}
         <Button
-          title="Submit report"
+          title={isRetailer ? "Submit stock report" : "Submit report"}
           onPress={submit}
           busy={busy}
-          icon="flag-outline"
         />
         <Text style={S.small}>
           Submitted reports go to regulators and administrators for review.
@@ -304,169 +348,213 @@ export function Reports({ prefill }: { prefill?: Verification }) {
           in your profile.
         </Text>
       </View>
-      <Text style={S.h2}>Your reports</Text>
-      {state.reports
-        .filter((r) => r.userId === user!.id)
-        .map((r) => (
-          <View key={r.id} style={S.card}>
-            <View style={S.between}>
-              <Text style={[S.h3, { flex: 1 }]}>{r.product}</Text>
-              <Badge text={r.status} />
-            </View>
-            <Text style={S.text}>{r.description}</Text>
-            {r.photo && (
-              <Image
-                source={{ uri: r.photo }}
-                style={{ height: 180, borderRadius: 12 }}
-                resizeMode="contain"
-              />
-            )}
-            <Text style={S.small}>{new Date(r.date).toLocaleString()}</Text>
+      <Text style={S.h2}>
+        {isRetailer ? "Your stock reports" : "Your reports"}
+      </Text>
+      {records.items.map((r) => (
+        <View key={r.id} style={S.card}>
+          <View style={S.between}>
+            <Text style={[S.h3, { flex: 1 }]}>{r.product}</Text>
+            <Badge text={r.status} />
           </View>
-        ))}
-      {!state.reports.some((r) => r.userId === user!.id) && (
+          <Text style={S.text}>{r.description}</Text>
+          <ReportHistory report={r} />
+          {r.photo && <ReportPhoto uri={r.photo} product={r.product} />}
+          <Text style={S.small}>{new Date(r.date).toLocaleString()}</Text>
+        </View>
+      ))}
+      {!records.busy && !records.items.length && (
         <Empty
           icon="flag-outline"
           title="No reports yet"
           body="Your reports and their status will appear here."
         />
       )}
+      <MobileListFooter list={records} label="Load older reports" />
     </View>
   );
 }
-export function Messages() {
-  const { state, user, request, busy } = useStore();
-  const manufacturer = user!.role === "manufacturer";
-  const canSend = ["consumer", "retailer"].includes(user!.role);
-  const [selected, setSelected] = useState(
-    state.manufacturers.find((m) => m.status === "approved")?.id || "",
-  );
-  const [subject, setSubject] = useState("");
-  const [body, setBody] = useState("");
-  const [replies, setReplies] = useState<Record<string, string>>({});
+export type MessageContext = {
+  manufacturerId: string;
+  manufacturerName: string;
+  subject: string;
+  body: string;
+};
+export function Messages({ context }: { context?: MessageContext }) {
+  const { state, request } = useStore();
+  const [selected, setSelected] = useState(context?.manufacturerId || "");
+  const [subject, setSubject] = useState(context?.subject || "");
+  const [body, setBody] = useState(context?.body || "");
+  const [search, setSearch] = useState("");
   const [feedback, setFeedback] = useState("");
-  const messages = state.messages.filter((m) =>
-    manufacturer ? m.manufacturerId === user!.id : m.userId === user!.id,
+  const [error, setError] = useState("");
+  const [sending, setSending] = useState(false);
+  const lock = useRef(false);
+  const attempt = useRef<{ signature: string; key: string } | undefined>(
+    undefined,
   );
+  const manufacturers = useMobileList<{ id: string; name: string }>(
+    "/api/mobile/manufacturers",
+    { search },
+  );
+  const records = useMobileList<Message & { manufacturerName: string }>(
+    "/api/mobile/messages",
+  );
+  const selectedName =
+    manufacturers.items.find((item) => item.id === selected)?.name ||
+    state.manufacturers.find((item) => item.id === selected)?.name ||
+    (context?.manufacturerId === selected ? context.manufacturerName : "");
   async function send() {
+    if (lock.current) return;
+    setError("");
+    setFeedback("");
+    if (!selected || !subject.trim() || !body.trim()) {
+      setError("Choose a manufacturer and enter a subject and message.");
+      return;
+    }
+    const signature = JSON.stringify([selected, subject.trim(), body.trim()]);
+    if (attempt.current?.signature !== signature)
+      attempt.current = { signature, key: uid() };
+    lock.current = true;
+    setSending(true);
     try {
       await request("/api/messages", "POST", {
         manufacturerId: selected,
-        subject,
-        body,
+        subject: subject.trim(),
+        body: body.trim(),
+        idempotencyKey: attempt.current!.key,
       });
       setSubject("");
       setBody("");
-      setFeedback("Message sent.");
+      attempt.current = undefined;
+      setFeedback(
+        "Message sent to the manufacturer. Its reply will appear below.",
+      );
     } catch (e) {
-      setFeedback((e as Error).message);
-    }
-  }
-  async function reply(id: string) {
-    try {
-      await request(`/api/messages/${id}/reply`, "POST", {
-        reply: replies[id],
-      });
-      setFeedback("Reply sent.");
-    } catch (e) {
-      setFeedback((e as Error).message);
+      setError((e as Error).message);
+    } finally {
+      lock.current = false;
+      setSending(false);
     }
   }
   return (
     <View style={{ gap: 20 }}>
-      <Text style={S.h1}>
-        {manufacturer ? "Your customer inbox." : "A direct line to the source."}
-      </Text>
+      <Text style={S.h1}>Talk to the source.</Text>
       <Text style={S.text}>
-        {manufacturer
-          ? "Read and reply to customer questions."
-          : "Ask a manufacturer about a product or recent purchase."}
+        Ask about product authenticity, packaging or supplied stock. Your
+        enquiry goes directly to the selected company's web inbox.
       </Text>
-      {canSend && (
-        <View style={S.card}>
-          <Text style={S.h3}>Choose a manufacturer</Text>
-          {state.manufacturers
-            .filter((m) => m.status === "approved")
-            .map((m) => (
-              <Pressable
-                key={m.id}
-                onPress={() => setSelected(m.id)}
-                style={S.row}
-              >
-                <Icon
-                  name={
-                    selected === m.id ? "radio-button-on" : "radio-button-off"
-                  }
-                  size={20}
-                  color={C.red}
-                />
-                <Text style={[S.text, { flex: 1 }]}>{m.name}</Text>
-              </Pressable>
-            ))}
-          <Field label="Subject" value={subject} onChangeText={setSubject} />
-          <Field
-            label="Your message"
-            multiline
-            value={body}
-            onChangeText={setBody}
-          />
-          <Button title="Send message" onPress={send} busy={busy} />
-        </View>
-      )}
-      {!!feedback && <Text style={S.text}>{feedback}</Text>}
-      {!messages.length && (
+      <View style={S.card}>
+        <Text style={S.h3}>Choose a manufacturer</Text>
+        <Field
+          label="Find a manufacturer"
+          placeholder="Search company name"
+          maxLength={100}
+          value={search}
+          onChangeText={setSearch}
+          editable={!sending}
+        />
+        {!!selectedName && (
+          <Text style={[S.small, { color: C.green }]}>
+            Sending to: {selectedName}
+          </Text>
+        )}
+        {manufacturers.items.map((item) => (
+          <Pressable
+            key={item.id}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: selected === item.id }}
+            disabled={sending}
+            onPress={() => setSelected(item.id)}
+            style={S.row}
+          >
+            <Icon
+              name={
+                selected === item.id ? "radio-button-on" : "radio-button-off"
+              }
+              size={20}
+              color={C.red}
+            />
+            <Text style={[S.text, { flex: 1 }]}>{item.name}</Text>
+          </Pressable>
+        ))}
+        {!manufacturers.busy && !manufacturers.items.length && (
+          <Text style={S.text}>
+            No approved manufacturers match this search. A company becomes
+            available after NAFDAC approval.
+          </Text>
+        )}
+        <MobileListFooter
+          list={manufacturers}
+          label="Load more manufacturers"
+        />
+        <Field
+          label="Subject"
+          maxLength={200}
+          value={subject}
+          onChangeText={setSubject}
+          editable={!sending}
+        />
+        <Field
+          label="Your message"
+          maxLength={5000}
+          multiline
+          value={body}
+          onChangeText={setBody}
+          editable={!sending}
+        />
+        {!!error && (
+          <Text accessibilityRole="alert" style={[S.text, { color: C.red }]}>
+            {error}
+          </Text>
+        )}
+        {!!feedback && (
+          <Text accessibilityRole="alert" style={[S.text, { color: C.green }]}>
+            {feedback}
+          </Text>
+        )}
+        <Button
+          title="Send message"
+          busy={sending}
+          disabled={!selected || !subject.trim() || !body.trim()}
+          onPress={send}
+        />
+      </View>
+      <Text style={S.h2}>Your conversations</Text>
+      {!records.busy && !records.items.length && (
         <Empty
           icon="chatbubbles-outline"
           title="No conversations yet"
-          body="Messages and replies will appear here."
+          body="Your messages and manufacturer replies will appear here."
         />
       )}
-      {messages.map((m) => (
-        <View key={m.id} style={S.card}>
+      {records.items.map((item) => (
+        <View key={item.id} style={S.card}>
           <View style={S.between}>
-            <Text style={[S.h3, { flex: 1 }]}>{m.subject}</Text>
-            <Badge text={m.reply ? "Replied" : "Awaiting reply"} />
+            <Text style={[S.h3, { flex: 1 }]}>{item.subject}</Text>
+            <Badge text={item.reply ? "Replied" : "Awaiting reply"} />
           </View>
-          <Text style={S.small}>
-            {manufacturer
-              ? `Customer ${m.userId}`
-              : state.manufacturers.find((x) => x.id === m.manufacturerId)
-                  ?.name}
-          </Text>
-          <Text style={S.text}>{m.body}</Text>
-          {m.reply && (
+          <Text style={S.small}>{item.manufacturerName}</Text>
+          <Text style={S.text}>{item.body}</Text>
+          {!!item.reply && (
             <View style={[S.card, { backgroundColor: C.mint }]}>
               <Text style={[S.small, { color: C.green }]}>
                 MANUFACTURER REPLY
               </Text>
-              <Text style={S.text}>{m.reply}</Text>
+              <Text style={S.text}>{item.reply}</Text>
             </View>
           )}
-          {manufacturer && (
-            <>
-              <Field
-                label="Your reply"
-                multiline
-                value={replies[m.id] ?? m.reply ?? ""}
-                onChangeText={(v) => setReplies((r) => ({ ...r, [m.id]: v }))}
-              />
-              <Button
-                secondary
-                title="Send reply"
-                busy={busy}
-                disabled={!(replies[m.id] || "").trim()}
-                onPress={() => reply(m.id)}
-              />
-            </>
-          )}
-          <Text style={S.small}>{new Date(m.date).toLocaleString()}</Text>
+          <Text style={S.small}>{new Date(item.date).toLocaleString()}</Text>
         </View>
       ))}
+      <MobileListFooter list={records} label="Load older conversations" />
     </View>
   );
 }
+
 export function Alerts() {
-  const { state, request } = useStore();
+  const { request, busy } = useStore();
+  const records = useMobileList<Notification>("/api/mobile/notifications");
   const [error, setError] = useState("");
   async function read(data: unknown) {
     try {
@@ -481,19 +569,21 @@ export function Alerts() {
       <Button
         secondary
         title="Mark all as read"
+        busy={busy}
         onPress={() => read({ all: true })}
       />
       {!!error && <Text style={S.text}>{error}</Text>}
-      {!state.notifications.length && (
+      {!records.busy && !records.items.length && (
         <Empty
           icon="notifications-outline"
           title="All quiet for now"
           body="Wallet updates and important news will appear here."
         />
       )}
-      {state.notifications.map((n) => (
+      {records.items.map((n) => (
         <Pressable
           key={n.id}
+          disabled={busy || n.read}
           onPress={() => read({ id: n.id })}
           style={[S.card, { borderColor: n.read ? C.line : "#E1B7A9" }]}
         >
@@ -518,6 +608,7 @@ export function Alerts() {
           <Text style={S.small}>{new Date(n.date).toLocaleString()}</Text>
         </Pressable>
       ))}
+      <MobileListFooter list={records} label="Load older notifications" />
     </View>
   );
 }
@@ -527,6 +618,9 @@ export function Profile() {
   const [address, setAddress] = useState(user!.address);
   const [phone, setPhone] = useState(user!.phone);
   const [company, setCompany] = useState(user!.company || "");
+  React.useEffect(() => {
+    if (user?.role === "manufacturer") setCompany(user.company || "");
+  }, [user?.company, user?.role]);
   const [feedback, setFeedback] = useState("");
   async function save(locationEnabled?: boolean) {
     try {
@@ -534,7 +628,7 @@ export function Profile() {
         name,
         address,
         phone,
-        ...(company ? { company } : {}),
+        ...(company && user!.role !== "manufacturer" ? { company } : {}),
         ...(locationEnabled !== undefined ? { locationEnabled } : {}),
       });
       setFeedback(
@@ -563,7 +657,17 @@ export function Profile() {
   }
   return (
     <View style={{ gap: 20 }}>
-      <Text style={S.h1}>A little about you.</Text>
+      <Text style={S.h1}>
+        {["retailer", "wholesaler"].includes(user!.role)
+          ? "Your business\nprofile."
+          : user!.role === "manufacturer"
+            ? "Your company\nprofile."
+            : user!.role === "monitor"
+              ? "Your officer\nprofile."
+              : user!.role === "admin"
+                ? "Your admin\nprofile."
+                : "A little about you."}
+      </Text>
       <View style={[S.card, S.row]}>
         <View
           style={[
@@ -589,7 +693,11 @@ export function Profile() {
           <Text selectable style={S.small}>
             VERYSURE ID · {user!.id}
           </Text>
-          <Text style={S.small}>{user!.role.toUpperCase()}</Text>
+          <Text style={S.small}>
+            {user!.role === "monitor"
+              ? `${user!.organization || "REGULATOR"} · OFFICER`
+              : user!.role.toUpperCase()}
+          </Text>
         </View>
       </View>
       <Field label="Full name" value={name} onChangeText={setName} />
@@ -599,12 +707,30 @@ export function Profile() {
         value={phone}
         onChangeText={setPhone}
       />
-      <Field label="Address" value={address} onChangeText={setAddress} />
-      {["retailer", "manufacturer"].includes(user!.role) && (
-        <Field label="Company name" value={company} onChangeText={setCompany} />
+      <Field
+        label={
+          ["retailer", "wholesaler", "manufacturer"].includes(user!.role)
+            ? "Business address"
+            : "Address"
+        }
+        value={address}
+        onChangeText={setAddress}
+      />
+      {["retailer", "wholesaler", "manufacturer"].includes(user!.role) && (
+        <Field
+          label={
+            ["retailer", "wholesaler"].includes(user!.role)
+              ? "Shop / distributor name"
+              : "Company name"
+          }
+          value={company}
+          onChangeText={setCompany}
+          editable={user!.role !== "manufacturer"}
+        />
       )}
       <Text style={S.small}>Email · {user!.email}</Text>
       <Button title="Save profile" onPress={() => save()} busy={busy} />
+      <ChangePassword />
       <View style={S.card}>
         <View style={S.between}>
           <View style={{ flex: 1 }}>

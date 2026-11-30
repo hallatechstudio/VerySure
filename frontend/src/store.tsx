@@ -40,6 +40,7 @@ type Store = {
   demoOtp: boolean;
   paymentProvider: string;
   paymentTestMode: boolean;
+  manufacturerBatchFeeKobo: number;
   refresh: () => Promise<void>;
   request: <T = any>(
     path: string,
@@ -62,6 +63,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [demoOtp, setDemoOtp] = useState(false);
   const [paymentProvider, setPaymentProvider] = useState("demo");
   const [paymentTestMode, setPaymentTestMode] = useState(false);
+  const [manufacturerBatchFeeKobo, setManufacturerBatchFeeKobo] =
+    useState(100000);
   const [stats, setStats] = useState<Record<string, number>>();
   const generation = useRef(0);
   async function refresh() {
@@ -75,6 +78,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           paymentProvider: string;
           paymentTestMode: boolean;
           stats?: Record<string, number>;
+          manufacturerBatchFeeKobo: number;
         }
       >("/api/state");
       if (version !== generation.current) return;
@@ -88,6 +92,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setPaymentProvider(data.paymentProvider);
       setPaymentTestMode(data.paymentTestMode);
       setStats(data.stats);
+      setManufacturerBatchFeeKobo(data.manufacturerBatchFeeKobo ?? 100000);
       setError("");
     } catch (error) {
       if (error instanceof NetworkError && error.status === 401) {
@@ -102,11 +107,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       try {
         await restoreSession();
-        const cfg = await api<{ demoPayments: boolean; demoOtp: boolean }>(
-          "/api/auth/config",
-        );
+        const cfg = await api<{
+          demoPayments: boolean;
+          demoOtp: boolean;
+          manufacturerBatchFeeKobo: number;
+        }>("/api/auth/config");
         setDemoPayments(cfg.demoPayments);
         setDemoOtp(cfg.demoOtp);
+        setManufacturerBatchFeeKobo(cfg.manufacturerBatchFeeKobo ?? 100000);
         await refresh();
       } catch (error) {
         if (!(error instanceof NetworkError && error.status === 401))
@@ -182,6 +190,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         demoOtp,
         paymentProvider,
         paymentTestMode,
+        manufacturerBatchFeeKobo,
         refresh,
         request,
         login: async (identifier, password) =>

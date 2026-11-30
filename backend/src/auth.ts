@@ -18,6 +18,7 @@ import { deliverOtp } from "./providers.js";
 declare module "fastify" {
   interface FastifyRequest {
     actor: User;
+    sessionId: string;
   }
 }
 export async function authenticate(req: FastifyRequest) {
@@ -48,6 +49,28 @@ export async function authenticate(req: FastifyRequest) {
   )
     throw new ApiError(403, "Request origin is not allowed.");
   req.actor = session.user;
+  req.sessionId = session.id;
+  requireValue(
+    req.headers["x-app-surface"] !== "admin" || session.user.role === "admin",
+    "This sign-in is for administrator accounts only.",
+    403,
+  );
+  if (session.user.role === "monitor" && session.user.organization !== "NAFDAC")
+    throw new ApiError(
+      403,
+      "This regulatory account is no longer supported. Contact the administrator.",
+    );
+  if (
+    session.user.mustChangePassword &&
+    !["/api/state", "/api/auth/change-password", "/api/auth/logout"].includes(
+      req.url.split("?")[0],
+    )
+  )
+    throw new ApiError(
+      403,
+      "Change your initial password before using the workspace.",
+      "PASSWORD_CHANGE_REQUIRED",
+    );
 }
 export function allow(req: FastifyRequest, roles: Role[]) {
   if (!roles.includes(req.actor.role))
@@ -62,6 +85,29 @@ async function sessionFor(
   req: FastifyRequest,
   reply: FastifyReply,
 ) {
+  const user = await db.user.findUniqueOrThrow({ where: { id: userId } });
+  requireValue(
+    user.role !== "monitor" || user.organization === "NAFDAC",
+    "Only NAFDAC regulatory accounts are supported.",
+    403,
+  );
+  const surface = req.headers["x-app-surface"];
+  requireValue(
+    surface !== "admin" || user.role === "admin",
+    "This sign-in is for administrator accounts only.",
+    403,
+  );
+  const mobileRole = ["consumer", "retailer", "wholesaler"].includes(user.role);
+  requireValue(
+    surface !== "mobile" || mobileRole,
+    "Use the web dashboard to sign in to this account.",
+    403,
+  );
+  requireValue(
+    surface !== "dashboard" || !mobileRole,
+    "Use the mobile app to sign in to this account.",
+    403,
+  );
   const token = randomBytes(32).toString("hex");
   await db.session.create({
     data: {
@@ -80,6 +126,82 @@ async function sessionFor(
   return req.headers["x-client-type"] === "native" ? { token } : {};
 }
 export async function authRoutes(app: FastifyInstance) {
+  app.post(
+    "/api/auth/change-password",
+    {
+      preHandler: authenticate,
+      config: {
+        rateLimit: {
+          max: 10,
+          timeWindow: "15 minutes",
+          keyGenerator: (req: FastifyRequest) =>
+            `password-change:${req.actor?.id || req.ip}`,
+        },
+      },
+    },
+    async (req) => {
+      const input = z
+        .object({
+          currentPassword: z.string().min(1).max(128),
+          newPassword: z.string().min(12).max(128),
+          confirmPassword: z.string().min(12).max(128),
+        })
+        .strict()
+        .refine(
+          (value) => value.newPassword === value.confirmPassword,
+          "The new passwords do not match.",
+        )
+        .refine(
+          (value) => value.newPassword !== value.currentPassword,
+          "Choose a different new password.",
+        )
+        .parse(req.body);
+      await db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM "User" WHERE id=${req.actor.id} FOR UPDATE`;
+        const user = await tx.user.findUniqueOrThrow({
+          where: { id: req.actor.id },
+        });
+        const session = await tx.session.findUnique({
+          where: { id: req.sessionId },
+        });
+        requireValue(
+          user.status === "active" && session && session.expiresAt > new Date(),
+          "Your session expired. Sign in again.",
+          401,
+        );
+        requireValue(
+          await checkPassword(input.currentPassword, user.passwordHash),
+          "The current password is incorrect.",
+          403,
+        );
+        await tx.user.update({
+          where: { id: user.id },
+          data: {
+            passwordHash: await hashPassword(input.newPassword),
+            mustChangePassword: false,
+          },
+        });
+        await tx.session.deleteMany({
+          where: { userId: user.id, id: { not: req.sessionId } },
+        });
+        await tx.auditLog.create({
+          data: {
+            actorId: user.id,
+            action: "password.change",
+            targetId: user.id,
+          },
+        });
+        await tx.notification.create({
+          data: {
+            userId: user.id,
+            title: "Password changed",
+            body: "Your password was updated and your other sessions were signed out.",
+          },
+        });
+      });
+      return { ok: true };
+    },
+  );
   const loginIpLimit = app.createRateLimit({
     max: 60,
     timeWindow: "15 minutes",
@@ -89,7 +211,24 @@ export async function authRoutes(app: FastifyInstance) {
     "/api/auth/request-code",
     { config: { rateLimit: { max: 5, timeWindow: "15 minutes" } } },
     async (req) => {
+      requireValue(
+        req.headers["x-app-surface"] !== "admin",
+        "Administrator accounts cannot be registered here.",
+        403,
+      );
       const data = registration.parse(req.body);
+      requireValue(
+        req.headers["x-app-surface"] !== "mobile" ||
+          data.role !== "manufacturer",
+        "Manufacturers register on the web dashboard.",
+        403,
+      );
+      requireValue(
+        req.headers["x-app-surface"] !== "dashboard" ||
+          data.role === "manufacturer",
+        "Use the mobile app to create this account.",
+        403,
+      );
       const existing = await db.user.findFirst({
         where: { OR: [{ email: data.email }, { phone: data.phone }] },
       });
@@ -164,7 +303,8 @@ export async function authRoutes(app: FastifyInstance) {
           phone: string;
           passwordHash: string;
           address: string;
-          role: "consumer" | "retailer" | "manufacturer";
+          role: "consumer" | "retailer" | "wholesaler" | "manufacturer";
+          agency?: "NAFDAC";
           company?: string;
           rc?: string;
           category?: string;
@@ -190,13 +330,14 @@ export async function authRoutes(app: FastifyInstance) {
                       name: data.company!,
                       rc: data.rc!,
                       category: data.category!,
+                      agency: data.agency!,
                     },
                   }
                 : undefined,
             notifications: {
               create: {
                 title: "Welcome to Verysure",
-                body: "Your first 10 product verifications are free.",
+                body: "QR product verification is free. Welcome to Verysure.",
               },
             },
           },
@@ -295,6 +436,7 @@ export async function authRoutes(app: FastifyInstance) {
     },
   );
   app.get("/api/auth/config", async () => ({
+    manufacturerBatchFeeKobo: config.MANUFACTURER_BATCH_FEE_KOBO,
     paymentProvider: config.PAYMENT_PROVIDER,
     paymentTestMode:
       config.PAYMENT_PROVIDER === "paystack" &&

@@ -1,21 +1,27 @@
+# Current product direction
+
+The 26 November local web completion and validation are documented in [WEB-REVIEW.md](WEB-REVIEW.md). This includes product details/reference pictures, company resubmission, investigation history/assignment, analytics and administrative search/audit views. SMS and paid customer extras remain pending.
+
+The 6 November 2026 scope is documented in [LOCAL-REVIEW.md](LOCAL-REVIEW.md). It supersedes earlier scan charging, multi-format verification and mobile administrative workspaces described below. All scanning is free; QR-only batches require approval from the manufacturer’s assigned agency.
+
 # Verysure connected implementation
 
-Updated 3 November 2026. The repository contains `frontend` (React Native / Expo) and `backend` (Fastify, PostgreSQL and Prisma). Root npm workspaces keep `npm run android` and `npm start` working.
+Updated 6 November 2026. The repository contains `frontend` (React Native / Expo) and `backend` (Fastify, PostgreSQL and Prisma). Root npm workspaces keep `npm run android` and `npm start` working.
 
 ## Implemented
 
 - Server-side registration, five-minute OTP challenges with attempt limits and atomic one-use consumption, salted scrypt password hashing and revocable 30-day sessions.
-- Consumer/retailer/manufacturer public registration; administrator-provisioned regulators and a separate first-admin command. No public privileged-role switching.
+- Consumer/retailer/wholesaler/manufacturer public registration; administrator-provisioned regulators and a separate first-admin command. No public privileged-role switching.
 - Native SecureStore bearer tokens and browser HttpOnly cookies, browser-origin checks, input validation, IP rate limits and scoped response DTOs.
-- PostgreSQL product verification with provenance and Genuine/Fake/Unknown verdicts; ten free checks, then ₦10 per check. Server-controlled location consent.
-- Transactional quota/balance changes, stable wallet row locks, balanced transfer ledgers, retry-safe scans/transfers/credits and idempotent payment settlement. Database constraints protect money, quotas and batch dates.
+- PostgreSQL product verification with provenance and Genuine/Fake/Unknown verdicts; unlimited free QR checks, with agency-approved batches. Server-controlled location consent.
+- Transactional balance changes, stable wallet row locks, balanced transfer ledgers, retry-safe scans/transfers/credits and idempotent payment settlement. Database constraints protect money, quotas and batch dates.
 - Persistent reports, private processed photo uploads with expiring URLs, manufacturer messaging/replies, read/unread notifications and editable profiles.
 - Approved-manufacturer product/batch creation, bulk code inserts, recalled batches, blocked codes and rejection of codes already registered elsewhere.
 - Regulatory application approval/rejection, approval numbers, official batch-number issuance, batch register and sightings with optional map links.
 - Admin counts, user suspension/activation, manufacturer status management, report workflow, wallet credits, adverts, regulator provisioning and audit records for sensitive operations.
-- Development seed accounts, environment examples, database migrations, Docker Compose and Windows helpers for a dedicated PostgreSQL cluster.
+- A one-Admin local seed, isolated automated test fixtures, environment examples, database migrations, Docker Compose and Windows helpers for a dedicated PostgreSQL cluster.
 
-All UI mutations now call explicit backend endpoints. No local demo store or client-submitted database snapshot is used to authorize or apply changes. Passwords, role assignments, verdicts, quota consumption and settlement remain server-controlled.
+All UI mutations now call explicit backend endpoints. No local demo store or client-submitted database snapshot is used to authorize or apply changes. Passwords, role assignments, verdicts, batch approvals and settlement remain server-controlled.
 
 ## Development providers
 
@@ -25,7 +31,7 @@ Sample product data is for development and cannot establish the authenticity of 
 
 ## Validation
 
-The backend integration suite uses a separate `verysure_test` PostgreSQL database. It checks password verification, scoped data and unauthorized roles; concurrent one-use OTP claims; 15 concurrent scans consuming exactly ten free checks and five paid checks; rejected unaffordable scans; concurrent transfers without overdrafts; balanced ledgers; repeat-key scan/transfer handling; payment ownership, replay, cancellation and signed-webhook amount checks; manufacturer approval/ownership; reports, replies and notifications; cookie-origin checks, suspension revocation and location consent; photo decoding, ownership and expiring signed URLs.
+The backend integration suite uses a separate `verysure_test` PostgreSQL database. It checks password verification, scoped data and unauthorized roles; concurrent one-use OTP claims; concurrent free scans and zero-balance verification; concurrent transfers without overdrafts; balanced ledgers; repeat-key scan/transfer handling; payment ownership, replay, cancellation and signed-webhook amount checks; manufacturer approval/ownership; reports, replies and notifications; cookie-origin checks, suspension revocation and location consent; photo decoding, ownership and expiring signed URLs.
 
 Frontend tests cover money-entry validation and kobo display precision. End-to-end browser review covered server registration with a development OTP, cookie session establishment and verification of a seeded product through the API. Type checking, backend compilation and mobile/web bundle checks are recorded in the delivery handoff.
 

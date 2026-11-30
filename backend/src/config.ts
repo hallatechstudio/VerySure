@@ -15,6 +15,12 @@ const schema = z.object({
   PHOTO_SIGNING_SECRET: z.string().min(32),
   OTP_PROVIDER: z.enum(["demo", "resend", "smtp"]).default("demo"),
   PAYMENT_PROVIDER: z.enum(["demo", "gateway", "paystack"]).default("demo"),
+  MANUFACTURER_BATCH_FEE_KOBO: z.coerce
+    .number()
+    .int()
+    .min(100)
+    .max(100_000_000)
+    .default(100000),
   PAYSTACK_SECRET_KEY: z.string().optional(),
   ALLOW_DEMO_PAYMENTS: z
     .string()

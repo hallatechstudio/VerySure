@@ -15,12 +15,8 @@ export function Wallet() {
     paymentTestMode,
     refresh,
   } = useStore();
-  const [mode, setMode] = useState<"overview" | "topup" | "transfer">(
-    "overview",
-  );
+  const [mode, setMode] = useState<"overview" | "topup">("overview");
   const [amount, setAmount] = useState("500");
-  const [recipient, setRecipient] = useState("");
-  const [recipientName, setRecipientName] = useState("");
   const [method, setMethod] = useState("Moniepoint transfer");
   const [feedback, setFeedback] = useState("");
   const [error, setError] = useState("");
@@ -73,35 +69,24 @@ export function Wallet() {
   async function submit() {
     setError("");
     try {
-      const amountKobo = amountToKobo(amount, mode === "topup" ? 100 : 1);
-      if (mode === "transfer") {
-        await request("/api/wallet/transfer", "POST", {
-          recipientId: recipient,
-          amountKobo,
-          idempotencyKey: requestKey,
-        });
-        setFeedback(
-          `${money(amountKobo)} transferred to ${recipientName || recipient}.`,
-        );
-      } else {
-        const payment = await request<Payment>("/api/payments", "POST", {
-          amountKobo,
-          method: paymentProvider === "paystack" ? "Paystack checkout" : method,
-          idempotencyKey: requestKey,
-        });
-        setFeedback(
-          demoPayments
-            ? "Development payment created. Simulate settlement below."
-            : "Payment created. Open the secure checkout to continue.",
-        );
-        if (payment.checkoutUrl) {
-          try {
-            await Linking.openURL(payment.checkoutUrl);
-          } catch {
-            setError(
-              "Payment saved. Use Open secure checkout below to continue.",
-            );
-          }
+      const amountKobo = amountToKobo(amount, 100);
+      const payment = await request<Payment>("/api/payments", "POST", {
+        amountKobo,
+        method: paymentProvider === "paystack" ? "Paystack checkout" : method,
+        idempotencyKey: requestKey,
+      });
+      setFeedback(
+        demoPayments
+          ? "Development payment created. Simulate settlement below."
+          : "Payment created. Open the secure checkout to continue.",
+      );
+      if (payment.checkoutUrl) {
+        try {
+          await Linking.openURL(payment.checkoutUrl);
+        } catch {
+          setError(
+            "Payment saved. Use Open secure checkout below to continue.",
+          );
         }
       }
       setMode("overview");
@@ -126,8 +111,13 @@ export function Wallet() {
   return (
     <View style={{ gap: 22 }}>
       <View>
-        <Text style={S.eyebrow}>READY FOR YOUR NEXT CHECK</Text>
+        <Text style={S.eyebrow}>YOUR VERYSURE BALANCE</Text>
         <Text style={[S.h1, { marginTop: 8 }]}>Your wallet.</Text>
+        <Text style={S.text}>
+          {user!.role === "manufacturer"
+            ? "Use your wallet to activate NAFDAC-approved QR batches. Scanning is free for consumers, retailers and wholesalers."
+            : "QR verification is always free. Your wallet is available for future paid services; no scan payment is required."}
+        </Text>
       </View>
       {paymentTestMode && (
         <View style={[S.card, { backgroundColor: C.mint }]}>
@@ -160,23 +150,11 @@ export function Wallet() {
           </Text>
         </View>
       </View>
-      <View style={S.row}>
-        <View style={{ flex: 1 }}>
-          <Button
-            title="Add money"
-            icon="add"
-            onPress={() => changeMode("topup")}
-          />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Button
-            title="Transfer"
-            icon="arrow-up-right-box-outline"
-            secondary
-            onPress={() => changeMode("transfer")}
-          />
-        </View>
-      </View>
+      <Button
+        title="Add money"
+        icon="add"
+        onPress={() => changeMode("topup")}
+      />
       {!!feedback && (
         <View style={[S.card, { backgroundColor: C.mint }]}>
           <Text style={[S.text, { color: C.green }]}>{feedback}</Text>
@@ -190,9 +168,7 @@ export function Wallet() {
       {mode !== "overview" && (
         <View style={S.card}>
           <View style={S.between}>
-            <Text style={S.h2}>
-              {mode === "topup" ? "Add funds" : "Send to a Verysure ID"}
-            </Text>
+            <Text style={S.h2}>Add funds</Text>
             <Pressable
               accessibilityLabel="Close wallet form"
               onPress={() => changeMode("overview")}
@@ -200,37 +176,6 @@ export function Wallet() {
               <Icon name="close" />
             </Pressable>
           </View>
-          {mode === "transfer" && (
-            <>
-              <Field
-                label="Recipient’s 6-digit Verysure ID"
-                keyboardType="number-pad"
-                maxLength={6}
-                value={recipient}
-                onChangeText={(v) => {
-                  setRecipient(v);
-                  setRecipientName("");
-                  setRequestKey(uid());
-                }}
-              />
-              <Button
-                secondary
-                title="Check recipient"
-                onPress={async () => {
-                  try {
-                    const result = await api<{ name: string }>(
-                      `/api/wallet/recipient/${recipient}`,
-                    );
-                    setRecipientName(result.name);
-                    setError("");
-                  } catch (e) {
-                    setError((e as Error).message);
-                  }
-                }}
-              />
-              {!!recipientName && <Text style={S.h3}>{recipientName}</Text>}
-            </>
-          )}
           <Field
             label="Amount (₦)"
             keyboardType="decimal-pad"
@@ -275,11 +220,7 @@ export function Wallet() {
               </Text>
             </>
           )}
-          <Button
-            title={mode === "topup" ? "Create payment" : "Confirm transfer"}
-            onPress={submit}
-            busy={busy}
-          />
+          <Button title="Create payment" onPress={submit} busy={busy} />
         </View>
       )}
       {!!payments.length && (
@@ -357,7 +298,7 @@ export function Wallet() {
         <Empty
           icon="receipt-outline"
           title="A fresh start"
-          body="Top-ups, transfers, and paid verifications will appear here."
+          body="Wallet top-ups and account transactions will appear here. QR scans are free."
         />
       ) : (
         <View style={S.card}>

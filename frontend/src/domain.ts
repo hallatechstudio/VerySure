@@ -1,5 +1,5 @@
 export type Role =
-  "consumer" | "retailer" | "manufacturer" | "monitor" | "admin";
+  "consumer" | "retailer" | "wholesaler" | "manufacturer" | "monitor" | "admin";
 export type Verdict = "GENUINE" | "FAKE" | "UNKNOWN";
 export type User = {
   id: string;
@@ -11,16 +11,20 @@ export type User = {
   company?: string;
   organization?: string;
   locationEnabled?: boolean;
+  mustChangePassword?: boolean;
   status: "active" | "suspended";
 };
 export type Manufacturer = {
   id: string;
   name: string;
   category: string;
+  agency: "NAFDAC";
   rc: string;
   status: "pending" | "approved" | "rejected";
   approval?: string;
   reason?: string;
+  documentPhotoIds?: string[];
+  documents?: string[];
 };
 export type Product = {
   id: string;
@@ -30,6 +34,14 @@ export type Product = {
   description: string;
   unit: string;
   regulatory: string;
+  sizeValue?: string;
+  sizeUnit?: string;
+  country?: string;
+  ingredients?: { name: string; quantity: string; unit: string }[];
+  allergens?: string;
+  specialChemicals?: string;
+  referencePhotoIds?: string[];
+  referencePhotos?: string[];
 };
 export type Batch = {
   id: string;
@@ -39,11 +51,18 @@ export type Batch = {
   manufactured: string;
   expires: string;
   status: "active" | "recalled";
+  agency: "NAFDAC";
+  approvalStatus: "pending" | "approved" | "rejected";
+  qrCount?: number;
+  activationFeeKobo: number;
+  paidAt?: string;
+  reviewReason?: string;
 };
 export type Code = {
+  photo?: string;
   value: string;
   batchId: string;
-  type: "serial" | "barcode" | "seal" | "shape";
+  type: "qr" | "serial" | "barcode" | "seal" | "shape";
   blocked: boolean;
 };
 export type Coordinates = { latitude: number; longitude: number };
@@ -77,6 +96,7 @@ export type Report = {
   photo?: string;
   location?: Coordinates;
   status: "open" | "investigating" | "resolved";
+  assignedToId?: string;
   date: string;
 };
 export type Message = {
@@ -119,7 +139,14 @@ export type State = {
   messages: Message[];
   notifications: Notification[];
   payments: Payment[];
-  adverts: { id: string; title: string; body: string; active: boolean }[];
+  adverts: {
+    id: string;
+    title: string;
+    body: string;
+    active: boolean;
+    photoId?: string;
+    photo?: string;
+  }[];
   issuedBatches: { id: string; manufacturerId: string; number: string }[];
 };
 export const roles: {
@@ -136,9 +163,15 @@ export const roles: {
   },
   {
     value: "retailer",
-    title: "Shop owner / Distributor",
+    title: "Retailer",
     description: "Verify stock. Protect your customers.",
     icon: "storefront-outline",
+  },
+  {
+    value: "wholesaler",
+    title: "Wholesaler / Distributor",
+    description: "Check deliveries before supplying your retailers.",
+    icon: "layers-outline",
   },
   {
     value: "manufacturer",
@@ -148,13 +181,13 @@ export const roles: {
   },
   {
     value: "monitor",
-    title: "Monitoring body",
-    description: "NAFDAC or SON oversight.",
+    title: "NAFDAC",
+    description: "Review manufacturers, QR batches and product reports.",
     icon: "shield-outline",
   },
   {
     value: "admin",
-    title: "Super admin",
+    title: "Admin",
     description: "Manage the Verysure platform.",
     icon: "settings-outline",
   },

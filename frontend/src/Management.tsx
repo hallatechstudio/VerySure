@@ -1,7 +1,15 @@
 import React, { useState } from "react";
-import { Image, Linking, Pressable, Text, View } from "react-native";
+import { Linking, Pressable, Text, View } from "react-native";
+import { ReportPhoto } from "./ReportPhoto";
+import { QrImage, QrImport, QrExport, type ImportedQr } from "./QrFiles";
+import { BatchReview } from "./BatchReview";
+import { BatchPayment } from "./BatchPayment";
 import { useStore } from "./store";
-import { amountToKobo, money, uid, type Code } from "./domain";
+import { money, type Code, type Product } from "./domain";
+import { ProductDetails } from "./ProductDetails";
+import { CompanyApplication } from "./CompanyApplication";
+import { ReferencePictures, type ReferencePicture } from "./ReferencePictures";
+import { ReportHistory } from "./ReportHistory";
 import { api } from "./api";
 import { Badge, Button, C, Empty, Field, Icon, S } from "./theme";
 function Tabs({
@@ -9,11 +17,13 @@ function Tabs({
   current,
   onChange,
   disabled = false,
+  labels,
 }: {
   items: string[];
   current: string;
   onChange: (v: string) => void;
   disabled?: boolean;
+  labels?: Record<string, string>;
 }) {
   return (
     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -28,7 +38,7 @@ function Tabs({
           style={[S.pill, { backgroundColor: current === t ? C.ink : C.sand }]}
         >
           <Text style={[S.small, { color: current === t ? "white" : C.ink }]}>
-            {t}
+            {labels?.[t] || t}
           </Text>
         </Pressable>
       ))}
@@ -55,7 +65,7 @@ function useActions() {
   }
   return { run, busy, feedback, setFeedback };
 }
-function ReportInbox() {
+export function ReportInbox() {
   const { state, refresh } = useStore();
   const { run, busy, feedback, setFeedback } = useActions();
   const [refreshing, setRefreshing] = useState(false);
@@ -104,12 +114,10 @@ function ReportInbox() {
             </Text>
           )}
           <Text style={S.text}>{report.description}</Text>
-          {report.photo && (
-            <Image
-              source={{ uri: report.photo }}
-              style={{ height: 220, borderRadius: 12 }}
-              resizeMode="contain"
-            />
+          {report.photo ? (
+            <ReportPhoto uri={report.photo} product={report.product} />
+          ) : (
+            <Text style={S.small}>No photo attached to this report.</Text>
           )}
           <Text style={S.small}>{new Date(report.date).toLocaleString()}</Text>
           {report.location && (
@@ -124,6 +132,7 @@ function ReportInbox() {
             />
           )}
           <Text style={S.small}>Update investigation status</Text>
+          <ReportHistory report={report} />
           <Tabs
             items={["open", "investigating", "resolved"]}
             current={report.status}
@@ -133,7 +142,7 @@ function ReportInbox() {
                 void run(
                   `/api/reports/${report.id}/status`,
                   "PATCH",
-                  { status },
+                  { status, expectedStatus: report.status },
                   "Report updated and reporter notified.",
                 );
             }}
@@ -143,16 +152,63 @@ function ReportInbox() {
     </View>
   );
 }
-export function ManufacturerTools() {
-  const { state, user } = useStore();
+export type ManufacturerTab = "Products" | "Batches" | "Codes";
+export function ManufacturerTools({
+  initialTab = "Products",
+  embedded = false,
+  onWallet,
+}: {
+  initialTab?: ManufacturerTab;
+  embedded?: boolean;
+  onWallet?: () => void;
+}) {
+  const { state, user, manufacturerBatchFeeKobo } = useStore();
   const { run, busy, feedback, setFeedback } = useActions();
   const profile = state.manufacturers.find((m) => m.id === user!.id);
-  const [tab, setTab] = useState("Products");
+  const [tab, setTab] = useState<string>(initialTab);
   const [form, setForm] = useState<Record<string, string>>({
     quantity: "10",
-    type: "serial",
+    type: "qr",
   });
   const [opened, setOpened] = useState(false);
+  const [editing, setEditing] = useState<string>();
+  const [deleting, setDeleting] = useState<string>();
+  const [pictures, setPictures] = useState<ReferencePicture[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [ingredients, setIngredients] = useState<
+    { name: string; quantity: string; unit: string }[]
+  >([]);
+  function editProduct(product?: Product) {
+    setEditing(product?.id);
+    setDeleting(undefined);
+    setOpened(true);
+    setFeedback("");
+    setForm(
+      product
+        ? {
+            name: product.name,
+            category: product.category,
+            unit: product.unit,
+            regulatory: product.regulatory,
+            description: product.description,
+            country: product.country || "",
+            sizeValue: product.sizeValue || "1",
+            sizeUnit: product.sizeUnit || "units",
+            allergens: product.allergens || "",
+            specialChemicals: product.specialChemicals || "",
+          }
+        : { sizeValue: "1", sizeUnit: "units" },
+    );
+    setIngredients(product?.ingredients || []);
+    setPictures(
+      (product?.referencePhotoIds || []).map((id, i) => ({
+        id,
+        uri: product?.referencePhotos?.[i] || "",
+      })),
+    );
+  }
+  const [imported, setImported] = useState<ImportedQr[]>([]);
+  const [source, setSource] = useState<"generate" | "upload">("generate");
   const products = state.products.filter((p) => p.manufacturerId === user!.id);
   const batches = state.batches.filter((b) =>
     products.some((p) => p.id === b.productId),
@@ -190,6 +246,10 @@ export function ManufacturerTools() {
     />
   );
   async function save() {
+    if (tab === "Batches" && source === "upload" && !imported.length) {
+      setFeedback("Upload at least one QR image first.");
+      return;
+    }
     const payload =
       tab === "Products"
         ? {
@@ -198,33 +258,44 @@ export function ManufacturerTools() {
             unit: form.unit,
             regulatory: form.regulatory,
             description: form.description || "",
+            country: form.country || "",
+            sizeValue: form.sizeValue || "1",
+            sizeUnit: form.sizeUnit || "units",
+            ingredients,
+            allergens: form.allergens || "",
+            specialChemicals: form.specialChemicals || "",
+            referencePhotoIds: pictures.map((picture) => picture.id),
           }
         : {
             productId: form.product,
             number: form.batch,
-            quantity: Number(form.quantity),
+            quantity:
+              source === "upload" ? imported.length : Number(form.quantity),
             manufactured: form.manufactured,
             expires: form.expires,
-            type: form.type,
-            ...(form.pasted?.trim()
-              ? {
-                  codes: form.pasted
-                    .toUpperCase()
-                    .split(/[\s,;]+/)
-                    .filter(Boolean),
-                }
+            type: "qr",
+            ...(source === "upload"
+              ? { qrImageIds: imported.map((item) => item.photoId) }
               : {}),
           };
     if (
       await run(
-        tab === "Products" ? "/api/products" : "/api/batches",
-        "POST",
+        tab === "Products"
+          ? `/api/products${editing ? `/${editing}` : ""}`
+          : "/api/batches",
+        tab === "Products" && editing ? "PATCH" : "POST",
         payload,
-        tab === "Products" ? "Product registered." : "Batch and codes created.",
+        tab === "Products"
+          ? "Product registered."
+          : "QR batch submitted. Its codes remain unverified until the selected regulatory body approves it.",
       )
     ) {
       setOpened(false);
-      setForm({ quantity: "10", type: "serial" });
+      setEditing(undefined);
+      setPictures([]);
+      setIngredients([]);
+      setImported([]);
+      setForm({ quantity: "10", type: "qr" });
     }
   }
   if (!profile)
@@ -236,25 +307,15 @@ export function ManufacturerTools() {
       />
     );
   if (profile.status !== "approved")
-    return (
-      <View style={{ gap: 20 }}>
-        <Text style={S.h1}>Your brand’s{"\n"}next chapter.</Text>
-        <View style={S.card}>
-          <Badge text={profile.status} />
-          <Text style={S.h2}>{profile.name}</Text>
-          <Text style={S.text}>
-            {profile.status === "pending"
-              ? "Your application is awaiting regulatory review. Product and code operations unlock after approval."
-              : `Your application was rejected. ${profile.reason || ""}`}
-          </Text>
-          <Text style={S.small}>CAC / RC · {profile.rc}</Text>
-        </View>
-      </View>
-    );
+    return <CompanyApplication key={profile.id} />;
   return (
     <View style={{ gap: 20 }}>
-      <Text style={S.eyebrow}>MANUFACTURER WORKSPACE</Text>
-      <Text style={S.h1}>Protect what{"\n"}you make.</Text>
+      {!embedded && (
+        <>
+          <Text style={S.eyebrow}>MANUFACTURER WORKSPACE</Text>
+          <Text style={S.h1}>Protect what{"\n"}you make.</Text>
+        </>
+      )}
       <View style={S.card}>
         <View style={S.between}>
           <Text style={[S.h3, { flex: 1 }]}>{profile.name}</Text>
@@ -264,22 +325,30 @@ export function ManufacturerTools() {
           {profile.approval}
         </Text>
       </View>
-      <Tabs
-        items={["Products", "Batches", "Codes"]}
-        current={tab}
-        onChange={(t) => {
-          setTab(t);
-          setOpened(false);
-          setFeedback("");
-        }}
-      />
+      {!embedded && (
+        <Tabs
+          items={["Products", "Batches", "Codes"]}
+          current={tab}
+          onChange={(t) => {
+            setTab(t);
+            setOpened(false);
+            setFeedback("");
+          }}
+        />
+      )}
       {tab !== "Codes" && (
         <Button
           title={
             tab === "Products" ? "Register a product" : "Create batch & codes"
           }
           icon="add"
-          onPress={() => setOpened((o) => !o)}
+          onPress={() => {
+            if (tab === "Products") editProduct();
+            else {
+              setOpened((o) => !o);
+              setEditing(undefined);
+            }
+          }}
         />
       )}
       {!!feedback && (
@@ -296,6 +365,70 @@ export function ManufacturerTools() {
               {field("unit", "Unit / pack size")}
               {field("regulatory", "Regulatory number")}
               {field("description", "Description", { multiline: true })}
+              {field("country", "Country of manufacture")}
+              {field("sizeValue", "Size quantity", {
+                keyboardType: "decimal-pad",
+              })}
+              <Text style={S.small}>Size unit</Text>
+              <Tabs
+                items={["ml", "cl", "l", "g", "kg", "units"]}
+                current={form.sizeUnit || "units"}
+                onChange={(sizeUnit) => setForm((f) => ({ ...f, sizeUnit }))}
+              />
+              <Text style={S.h3}>Ingredients and quantities</Text>
+              {ingredients.map((ingredient, index) => (
+                <View key={index} style={S.card}>
+                  {(["name", "quantity", "unit"] as const).map((key) => (
+                    <Field
+                      key={key}
+                      label={
+                        key === "name"
+                          ? "Ingredient name"
+                          : key === "quantity"
+                            ? "Quantity"
+                            : "Unit (g, ml, %, etc.)"
+                      }
+                      value={ingredient[key]}
+                      onChangeText={(value) =>
+                        setIngredients((items) =>
+                          items.map((item, i) =>
+                            i === index ? { ...item, [key]: value } : item,
+                          ),
+                        )
+                      }
+                    />
+                  ))}
+                  <Button
+                    secondary
+                    title="Remove ingredient"
+                    onPress={() =>
+                      setIngredients((items) =>
+                        items.filter((_, i) => i !== index),
+                      )
+                    }
+                  />
+                </View>
+              ))}
+              <Button
+                secondary
+                title="Add ingredient"
+                onPress={() =>
+                  setIngredients((items) => [
+                    ...items,
+                    { name: "", quantity: "", unit: "g" },
+                  ])
+                }
+              />
+              {field("allergens", "Declared allergens", { multiline: true })}
+              {field("specialChemicals", "Declared special chemicals", {
+                multiline: true,
+              })}
+              <Text style={S.h3}>Product, packaging and label pictures</Text>
+              <ReferencePictures
+                value={pictures}
+                onChange={setPictures}
+                onBusy={setUploading}
+              />
             </>
           ) : (
             <>
@@ -331,6 +464,7 @@ export function ManufacturerTools() {
               ))}
               {field("quantity", "Quantity (maximum 5,000)", {
                 keyboardType: "number-pad",
+                editable: source !== "upload",
               })}
               {field("manufactured", "Manufacture date (YYYY-MM-DD)", {
                 placeholder: "2026-10-01",
@@ -338,27 +472,60 @@ export function ManufacturerTools() {
               {field("expires", "Expiry date (YYYY-MM-DD)", {
                 placeholder: "2029-10-01",
               })}
-              <Text style={S.small}>CODE FORMAT</Text>
-              <Tabs
-                items={["serial", "barcode", "seal", "shape"]}
-                current={form.type}
-                onChange={(v) => setForm((f) => ({ ...f, type: v }))}
-              />
-              {field("pasted", "Or paste your own codes (one per line)", {
-                multiline: true,
-                autoCapitalize: "characters",
-              })}
+              <Text style={S.h3}>Certifying body: {profile.agency}</Text>
               <Text style={S.small}>
-                Generated barcode values are development examples. Use your
-                licensed GS1 allocation for real products. Shape codes are
-                identifiers, not visual shape recognition.
+                All your company's QR batches are reviewed by this agency.
+              </Text>
+              <Tabs
+                items={["Generate new QR codes", "Upload existing QR images"]}
+                current={
+                  source === "generate"
+                    ? "Generate new QR codes"
+                    : "Upload existing QR images"
+                }
+                onChange={(value) =>
+                  setSource(
+                    value === "Generate new QR codes" ? "generate" : "upload",
+                  )
+                }
+              />
+              {source === "upload" && (
+                <>
+                  <QrImport
+                    onCodes={(values) => {
+                      setImported(values);
+                      setForm((f) => ({
+                        ...f,
+                        quantity: String(values.length),
+                      }));
+                    }}
+                  />
+                  {!!imported.length && (
+                    <Text style={S.small}>
+                      {imported.length} QR images ready for this batch.
+                    </Text>
+                  )}
+                </>
+              )}
+              <Text style={S.small}>
+                Every QR code in this batch requires approval by{" "}
+                {profile.agency}, followed by a manufacturer activation payment
+                of {money(manufacturerBatchFeeKobo)} per batch. You pay only
+                after approval. Scanning is free for everyone else.
               </Text>
             </>
           )}
           <Button
-            title={tab === "Products" ? "Register product" : "Create batch"}
+            title={
+              tab === "Products"
+                ? editing
+                  ? "Save product changes"
+                  : "Register product"
+                : "Submit QR batch for approval"
+            }
             onPress={save}
             busy={busy}
+            disabled={uploading}
           />
         </View>
       )}
@@ -376,8 +543,57 @@ export function ManufacturerTools() {
                 </Text>
               </View>
             </View>
-            <Text style={S.text}>{p.description}</Text>
+            <ProductDetails product={p} />
             <Text style={S.small}>REGULATORY NUMBER · {p.regulatory}</Text>
+            {batches.some((batch) => batch.productId === p.id) ? (
+              <Text style={S.small}>
+                Batch records exist. Register a new product version to change
+                its details.
+              </Text>
+            ) : (
+              <>
+                <Button
+                  secondary
+                  title="Edit product"
+                  onPress={() => editProduct(p)}
+                />
+                {deleting === p.id ? (
+                  <>
+                    <Text style={S.text}>
+                      Delete this product? This cannot be undone.
+                    </Text>
+                    <Button
+                      title="Confirm delete"
+                      busy={busy}
+                      onPress={async () => {
+                        if (
+                          await run(
+                            `/api/products/${p.id}`,
+                            "DELETE",
+                            undefined,
+                            "Product deleted.",
+                          )
+                        ) {
+                          setDeleting(undefined);
+                          setOpened(false);
+                        }
+                      }}
+                    />
+                    <Button
+                      secondary
+                      title="Cancel deletion"
+                      onPress={() => setDeleting(undefined)}
+                    />
+                  </>
+                ) : (
+                  <Button
+                    secondary
+                    title="Delete product"
+                    onPress={() => setDeleting(p.id)}
+                  />
+                )}
+              </>
+            )}
           </View>
         ))}
       {tab === "Batches" &&
@@ -393,6 +609,12 @@ export function ManufacturerTools() {
             <Text style={S.text}>
               {b.quantity} units · {b.manufactured} → {b.expires}
             </Text>
+            <View style={S.row}>
+              <Badge text={b.approvalStatus} />
+              <Text style={S.small}>{b.agency} QR approval</Text>
+            </View>
+            {!!b.reviewReason && <Text style={S.text}>{b.reviewReason}</Text>}
+            <BatchPayment batch={b} onWallet={onWallet} />
             <Button
               secondary
               busy={busy}
@@ -410,14 +632,34 @@ export function ManufacturerTools() {
       {tab === "Codes" && (
         <>
           <Text style={S.text}>Showing {codes.length} registered codes.</Text>
+          <QrExport
+            values={codes
+              .filter((code) => code.type === "qr")
+              .map((code) => code.value)}
+            batch="verysure"
+          />
           {codes.map((c) => (
             <View key={c.value} style={S.card}>
               <Text selectable style={S.h3}>
                 {c.value}
               </Text>
+              {c.type === "qr" && <QrImage value={c.value} photo={c.photo} />}
+              {batches.some(
+                (batch) =>
+                  batch.id === c.batchId &&
+                  batch.approvalStatus === "approved" &&
+                  batch.activationFeeKobo > 0 &&
+                  !batch.paidAt,
+              ) && <Badge text="Awaiting manufacturer payment" />}
+              <Badge
+                text={
+                  batches.find((batch) => batch.id === c.batchId)
+                    ?.approvalStatus || "Approval unavailable"
+                }
+              />
               <View style={S.between}>
                 <Text style={S.small}>{c.type.toUpperCase()}</Text>
-                <Badge text={c.blocked ? "Blocked" : "Active"} />
+                <Badge text={c.blocked ? "Blocked" : "Not blocked"} />
               </View>
               <Text style={S.small}>
                 {batches.find((b) => b.id === c.batchId)?.number}
@@ -470,13 +712,34 @@ export function ManufacturerTools() {
     </View>
   );
 }
-export function MonitorTools() {
+export type MonitorTab =
+  | "Applications"
+  | "Manufacturers"
+  | "Batch register"
+  | "QR approvals"
+  | "Sightings"
+  | "Reports";
+export function MonitorTools({
+  initialTab = "Applications",
+  embedded = false,
+  pendingOnly = false,
+}: {
+  initialTab?: MonitorTab;
+  embedded?: boolean;
+  pendingOnly?: boolean;
+}) {
   const { state, user } = useStore();
   const { run, busy, feedback } = useActions();
-  const [tab, setTab] = useState("Applications");
+  const [tab, setTab] = useState<string>(initialTab);
   const [reason, setReason] = useState<Record<string, string>>({});
   const [filter, setFilter] = useState("All");
   const [gps, setGps] = useState(false);
+  const qrBatches = state.batches.filter(
+    (batch) =>
+      batch.agency === "NAFDAC" &&
+      (batch.qrCount ?? 0) > 0 &&
+      (!pendingOnly || batch.approvalStatus === "pending"),
+  );
   const sightings = state.verifications.filter(
     (v) =>
       v.verdict !== "GENUINE" &&
@@ -485,21 +748,26 @@ export function MonitorTools() {
   );
   return (
     <View style={{ gap: 20 }}>
-      <Text style={S.eyebrow}>
-        {user!.organization || "REGULATOR"} · REGULATORY WORKSPACE
-      </Text>
-      <Text style={S.h1}>Safer markets{"\n"}start here.</Text>
-      <Tabs
-        items={[
-          "Applications",
-          "Manufacturers",
-          "Batch register",
-          "Sightings",
-          "Reports",
-        ]}
-        current={tab}
-        onChange={setTab}
-      />
+      {!embedded && (
+        <>
+          <Text style={S.eyebrow}>
+            {user!.organization || "REGULATOR"} · REGULATORY WORKSPACE
+          </Text>
+          <Text style={S.h1}>NAFDAC review.</Text>
+          <Tabs
+            items={[
+              "Applications",
+              "Manufacturers",
+              "Batch register",
+              "QR approvals",
+              "Sightings",
+              "Reports",
+            ]}
+            current={tab}
+            onChange={setTab}
+          />
+        </>
+      )}
       {!!feedback && (
         <Text accessibilityRole="alert" style={S.text}>
           {feedback}
@@ -519,6 +787,13 @@ export function MonitorTools() {
               <Text style={S.text}>
                 {m.category} · {m.rc}
               </Text>
+              {m.documents?.map((uri) => (
+                <ReportPhoto
+                  key={uri}
+                  uri={uri}
+                  product={`${m.name} supporting document`}
+                />
+              ))}
               {m.approval && (
                 <Text selectable style={S.small}>
                   {m.approval}
@@ -585,8 +860,22 @@ export function MonitorTools() {
             body="There are no applications awaiting review."
           />
         )}
+      {tab === "Manufacturers" && !state.manufacturers.length && (
+        <Empty
+          icon="business-outline"
+          title="No manufacturers yet"
+          body="Manufacturer registrations will appear here for review."
+        />
+      )}
       {tab === "Batch register" && (
         <>
+          {!state.issuedBatches.length && !state.batches.length && (
+            <Empty
+              icon="layers-outline"
+              title="No batches yet"
+              body="Issued batch numbers and registered production batches appear here."
+            />
+          )}
           {state.issuedBatches.map((b) => (
             <View key={b.id} style={S.card}>
               <Badge text="Issued" />
@@ -669,258 +958,31 @@ export function MonitorTools() {
         </>
       )}
       {tab === "Reports" && <ReportInbox />}
-    </View>
-  );
-}
-export function AdminTools() {
-  const { state, user, stats } = useStore();
-  const { run, busy, feedback, setFeedback } = useActions();
-  const [tab, setTab] = useState("Overview");
-  const [form, setForm] = useState<Record<string, string>>({
-    organization: "NAFDAC",
-  });
-  const [creditKey, setCreditKey] = useState(uid);
-  const field = (key: string, label: string, props = {}) => (
-    <Field
-      key={key}
-      label={label}
-      value={form[key] || ""}
-      onChangeText={(v) => {
-        setForm((f) => ({ ...f, [key]: v }));
-        setCreditKey(uid());
-      }}
-      {...props}
-    />
-  );
-  return (
-    <View style={{ gap: 20 }}>
-      <Text style={S.eyebrow}>PLATFORM ADMINISTRATION</Text>
-      <Text style={S.h1}>The bigger picture.</Text>
-      <Tabs
-        items={[
-          "Overview",
-          "Users",
-          "Manufacturers",
-          "Verifications",
-          "Reports",
-          "Wallet credits",
-          "Adverts",
-          "Regulators",
-        ]}
-        current={tab}
-        onChange={(t) => {
-          setTab(t);
-          setFeedback("");
-        }}
-      />
-      {!!feedback && (
-        <Text accessibilityRole="alert" style={S.text}>
-          {feedback}
-        </Text>
-      )}
-      {tab === "Overview" && (
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
-          {[
-            ["Users", stats?.users ?? state.users.length],
-            ["Manufacturers", stats?.manufacturers ?? 0],
-            ["Products", stats?.products ?? 0],
-            ["Verifications", stats?.verifications ?? 0],
-            ["Reports", stats?.reports ?? 0],
-            ["Open reports", stats?.openReports ?? 0],
-          ].map(([label, value]) => (
-            <View key={label} style={[S.card, { width: "47%" }]}>
-              <Text style={S.h1}>{value}</Text>
-              <Text style={S.small}>{label}</Text>
-            </View>
-          ))}
-        </View>
-      )}
-      {tab === "Users" &&
-        state.users.map((u) => (
-          <View key={u.id} style={S.card}>
-            <Text style={S.h3}>{u.name}</Text>
-            <Text style={S.small}>
-              {u.email} · {u.id} · {u.role}
-            </Text>
-            <Badge text={u.status} />
-            {u.id !== user!.id && (
-              <Button
-                secondary
-                busy={busy}
-                title={u.status === "active" ? "Suspend user" : "Activate user"}
-                onPress={() =>
-                  run(`/api/admin/users/${u.id}`, "PATCH", {
-                    status: u.status === "active" ? "suspended" : "active",
-                  })
-                }
-              />
-            )}
-          </View>
-        ))}
-      {tab === "Manufacturers" &&
-        state.manufacturers.map((m) => (
-          <View key={m.id} style={S.card}>
-            <Text style={S.h3}>{m.name}</Text>
-            <Badge text={m.status} />
-            <Tabs
-              items={["pending", "approved", "rejected"]}
-              current={m.status}
-              onChange={(status) =>
-                run(`/api/admin/manufacturers/${m.id}`, "PATCH", { status })
-              }
-            />
-          </View>
-        ))}
-      {tab === "Verifications" &&
-        (state.verifications.length ? (
-          state.verifications.map((v) => (
-            <View key={v.id} style={S.card}>
-              <Badge text={v.verdict} />
-              <Text selectable style={S.h3}>
-                {v.code}
-              </Text>
-              <Text style={S.small}>
-                User {v.userId} · {new Date(v.date).toLocaleString()}
-              </Text>
-              <Text style={S.text}>{v.reason}</Text>
-              <Text style={S.small}>
-                Fee: {money(v.chargedKobo)} · GPS:{" "}
-                {v.location
-                  ? `${v.location.latitude}, ${v.location.longitude}`
-                  : "Not shared"}
-              </Text>
-            </View>
-          ))
-        ) : (
-          <Empty
-            icon="scan-outline"
-            title="No verifications yet"
-            body="Product scans appear here."
-          />
-        ))}
-      {tab === "Reports" && <ReportInbox />}
-      {tab === "Wallet credits" && (
-        <View style={S.card}>
-          {field("recipient", "User’s 6-digit Verysure ID", {
-            keyboardType: "number-pad",
-            maxLength: 6,
-          })}
-          {field("amount", "Amount (₦)", { keyboardType: "decimal-pad" })}
-          {field("note", "Credit note")}
-          <Button
-            title="Credit wallet"
-            busy={busy}
-            onPress={async () => {
-              try {
-                const amountKobo = amountToKobo(form.amount || "");
-                if (
-                  await run(
-                    "/api/admin/credits",
-                    "POST",
-                    {
-                      userId: form.recipient,
-                      amountKobo,
-                      note: form.note || "Admin credit",
-                      idempotencyKey: creditKey,
-                    },
-                    "Wallet credited and ledger updated.",
-                  )
-                ) {
-                  setForm({});
-                  setCreditKey(uid());
-                }
-              } catch (e) {
-                setFeedback((e as Error).message);
-              }
-            }}
-          />
-        </View>
-      )}
-      {tab === "Adverts" && (
+      {tab === "QR approvals" && (
         <>
-          <View style={S.card}>
-            {field("title", "Advert title")}
-            {field("body", "Advert body", { multiline: true })}
-            <Button
-              title="Create sponsored advert"
-              busy={busy}
-              onPress={async () => {
-                if (
-                  await run(
-                    "/api/admin/adverts",
-                    "POST",
-                    { title: form.title, body: form.body },
-                    "Advert created.",
-                  )
-                )
-                  setForm({});
-              }}
+          <Text style={S.text}>
+            Only batches assigned to {user!.organization} appear here. Approval
+            applies to every QR code in the batch.
+          </Text>
+          {!qrBatches.length && (
+            <Empty
+              icon="qr-code-outline"
+              title={
+                pendingOnly
+                  ? "No QR batches awaiting review"
+                  : "No QR batches submitted"
+              }
+              body={
+                pendingOnly
+                  ? "You are up to date. Newly submitted QR batches will appear here."
+                  : "Manufacturer submissions for NAFDAC will appear here."
+              }
             />
-          </View>
-          {state.adverts.map((a) => (
-            <View key={a.id} style={S.card}>
-              <Badge text={a.active ? "Active" : "Inactive"} />
-              <Text style={S.h3}>{a.title}</Text>
-              <Text style={S.text}>{a.body}</Text>
-              <Button
-                secondary
-                busy={busy}
-                title={a.active ? "Deactivate advert" : "Activate advert"}
-                onPress={() =>
-                  run(`/api/admin/adverts/${a.id}`, "PATCH", {
-                    active: !a.active,
-                  })
-                }
-              />
-            </View>
+          )}
+          {qrBatches.map((batch) => (
+            <BatchReview key={batch.id} batch={batch} />
           ))}
         </>
-      )}
-      {tab === "Regulators" && (
-        <View style={S.card}>
-          <Text style={S.h3}>Provision a regulator account</Text>
-          {field("id", "Unique 6-digit Verysure ID", {
-            keyboardType: "number-pad",
-            maxLength: 6,
-          })}
-          {field("name", "Full name")}
-          {field("email", "Email address", { autoCapitalize: "none" })}
-          {field("phone", "Phone number")}
-          {field("address", "Organization address")}
-          {field("password", "Initial password (12+ characters)", {
-            secureTextEntry: true,
-          })}
-          <Tabs
-            items={["NAFDAC", "SON"]}
-            current={form.organization || "NAFDAC"}
-            onChange={(organization) =>
-              setForm((f) => ({ ...f, organization }))
-            }
-          />
-          <Button
-            title="Create regulator account"
-            busy={busy}
-            onPress={async () => {
-              if (
-                await run(
-                  "/api/admin/monitor-users",
-                  "POST",
-                  {
-                    id: form.id,
-                    name: form.name,
-                    email: form.email,
-                    phone: form.phone,
-                    address: form.address,
-                    password: form.password,
-                    organization: form.organization || "NAFDAC",
-                  },
-                  "Regulator account created. Share its credentials securely.",
-                )
-              )
-                setForm({ organization: "NAFDAC" });
-            }}
-          />
-        </View>
       )}
     </View>
   );
