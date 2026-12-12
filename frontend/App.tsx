@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   AppState,
   RefreshControl,
-  Linking,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -23,19 +22,19 @@ import {
 import { StoreProvider, useStore } from "./src/store";
 import { Auth } from "./src/Auth";
 import { Scanner, Result } from "./src/Scanner";
-import { Wallet } from "./src/Wallet";
 import { Alerts, History, Messages, Profile, Reports } from "./src/Activity";
 import type { MessageContext } from "./src/Activity";
 import { ReportPhoto } from "./src/ReportPhoto";
-import { money, roles, Verification } from "./src/domain";
+import { PaidServices } from "./src/PaidServices";
+import { roles, Verification } from "./src/domain";
 import { Badge, Brand, Button, C, Icon, S } from "./src/theme";
 
 type Screen =
   | "Home"
   | "Verify"
   | "History"
-  | "Wallet"
   | "More"
+  | "Paid services"
   | "Report"
   | "Messages"
   | "Alerts"
@@ -49,7 +48,6 @@ function Home({
   open: (v: Verification) => void;
 }) {
   const { state, user, stats } = useStore();
-  const wallet = state.wallets[user!.id];
   const history = state.verifications.filter((v) => v.userId === user!.id);
   const isBuyer = ["consumer", "retailer", "wholesaler"].includes(user!.role);
   const isRetailer = ["retailer", "wholesaler"].includes(user!.role);
@@ -234,19 +232,6 @@ function Home({
         </View>
       )}
       <View style={{ flexDirection: "row", gap: 12 }}>
-        <Pressable
-          style={[S.card, { flex: 1, padding: 17 }]}
-          onPress={() => go("Wallet")}
-        >
-          <View style={S.between}>
-            <Icon name="wallet-outline" size={21} color={C.muted} />
-            <Icon name="arrow-up-right-box-outline" size={13} color={C.muted} />
-          </View>
-          <Text style={[S.h2, { marginTop: 6 }]}>
-            {money(wallet.balanceKobo)}
-          </Text>
-          <Text style={S.small}>Wallet balance</Text>
-        </Pressable>
         <View
           style={[
             S.card,
@@ -465,6 +450,7 @@ function Shell() {
   const [screen, setScreen] = useState<Screen>("Home");
   const [result, setResult] = useState<Verification>();
   const [reportPrefill, setReportPrefill] = useState<Verification>();
+  const [paidCode, setPaidCode] = useState("");
   const [messageContext, setMessageContext] = useState<MessageContext>();
   const [refreshing, setRefreshing] = useState(false);
   const scroll = React.useRef<ScrollView>(null);
@@ -478,21 +464,6 @@ function Shell() {
     const listener = AppState.addEventListener("change", (value) => {
       if (value === "active" && user) void refresh().catch(() => {});
     });
-    return () => listener.remove();
-  }, [user?.id]);
-  React.useEffect(() => {
-    const openWallet = ({ url }: { url: string }) => {
-      if (url.startsWith("verysure://wallet") && user) {
-        setScreen("Wallet");
-        void refresh().catch(() => {});
-      }
-    };
-    const listener = Linking.addEventListener("url", openWallet);
-    void Linking.getInitialURL()
-      .then((url) => {
-        if (url) openWallet({ url });
-      })
-      .catch(() => {});
     return () => listener.remove();
   }, [user?.id]);
   const go = (value: Screen) => {
@@ -550,7 +521,7 @@ function Shell() {
     { label: "Home", icon: "grid-outline" },
     { label: "History", icon: "time-outline" },
     { label: "Verify", icon: "qr-code-outline" },
-    { label: "Wallet", icon: "wallet-outline" },
+    { label: "Report", icon: "flag-outline" },
     { label: "More", icon: "ellipsis-horizontal" },
   ];
   const unread =
@@ -630,6 +601,10 @@ function Shell() {
         {screen === "Result" && result && (
           <Result
             verification={result}
+            onServices={() => {
+              setPaidCode(result.code);
+              go("Paid services");
+            }}
             onAgain={() => go("Verify")}
             onReport={() => {
               setReportPrefill(result);
@@ -652,11 +627,11 @@ function Shell() {
           />
         )}
         {screen === "History" && <History onOpen={open} />}
-        {screen === "Wallet" && <Wallet />}
         {screen === "Report" && <Reports prefill={reportPrefill} />}
         {screen === "Messages" && <Messages context={messageContext} />}
         {screen === "Alerts" && <Alerts />}
         {screen === "Profile" && <Profile />}
+        {screen === "Paid services" && <PaidServices initialCode={paidCode} />}
         {screen === "More" && (
           <View style={{ gap: 20 }}>
             <Text style={S.h1}>Your Verysure.</Text>
@@ -676,6 +651,15 @@ function Shell() {
                     screen: "Profile",
                     icon: "person-outline",
                   },
+                  ...(["consumer", "retailer"].includes(user.role)
+                    ? [
+                        {
+                          label: "Paid services",
+                          screen: "Paid services" as const,
+                          icon: "leaf-outline",
+                        },
+                      ]
+                    : []),
                   {
                     label: business
                       ? "Report suspicious stock"

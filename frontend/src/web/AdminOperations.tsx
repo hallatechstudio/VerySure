@@ -802,7 +802,7 @@ export function AdminProfile() {
               [
                 "Role",
                 user!.role === "monitor"
-                  ? "NAFDAC officer"
+                  ? "certifying body officer"
                   : user!.role === "manufacturer"
                     ? "Manufacturer"
                     : "Admin",

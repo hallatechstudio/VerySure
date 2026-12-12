@@ -24,6 +24,7 @@ test("normal seed creates one administrator without sample data and preserves ex
       where: { id: account.id },
     });
     assert.equal(admin.role, "admin");
+    assert.equal(admin.isSuperAdmin, true);
     assert.ok(
       await checkPassword(
         process.env.SEED_ADMIN_PASSWORD || process.env.SEED_PASSWORD!,

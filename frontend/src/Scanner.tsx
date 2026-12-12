@@ -266,10 +266,12 @@ export function Result({
   onAgain,
   onReport,
   onContact,
+  onServices,
 }: {
   verification: Verification;
   onAgain: () => void;
   onReport: () => void;
+  onServices?: () => void;
   onContact: (
     manufacturerId: string,
     manufacturerName: string,
@@ -361,6 +363,16 @@ export function Result({
           seal and product condition before buying or using it.
         </Text>
       )}
+      {product &&
+        onServices &&
+        ["consumer", "retailer"].includes(user!.role) && (
+          <Button
+            secondary
+            title="Check allergens and ingredients"
+            icon="leaf-outline"
+            onPress={onServices}
+          />
+        )}
       {manufacturer?.status === "approved" && (
         <Button
           secondary

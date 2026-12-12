@@ -38,8 +38,8 @@ export function ProductDetails({ product }: { product: Product }) {
       )}
       {!!(product.allergens || product.specialChemicals) && (
         <Text style={S.small}>
-          Manufacturer-supplied information. Personalised paid alerts are not
-          enabled.
+          Manufacturer-supplied information. Consumers and retailers can check
+          their ingredients of concern in More → Optional paid services.
         </Text>
       )}
       {product.referencePhotos?.map((uri, index) => (

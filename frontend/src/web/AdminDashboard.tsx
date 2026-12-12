@@ -3,12 +3,7 @@ import { api } from "../api";
 import { useStore } from "../store";
 import { Brand, C, Icon } from "../theme";
 import { UserDirectory } from "./UserDirectory";
-import {
-  AdminCases,
-  AdminCompanies,
-  AdminOfficers,
-  AdminScans,
-} from "./AdminRecords";
+import { AdminCases, AdminCompanies, AdminScans } from "./AdminRecords";
 import {
   AdminAdverts,
   AdminAnalytics,
@@ -26,19 +21,27 @@ import {
 import { adminStyles } from "./AdminStyles";
 import { AdminBroadcasts } from "./AdminBroadcasts";
 import { AdminWallets } from "./AdminWallets";
+import { CertifyingBodies } from "./CertifyingBodies";
+import { Administrators, Invitations } from "./Invitations";
 
 const menu = [
   { name: "Overview", icon: "grid-outline", group: "WORKSPACE" },
   { name: "Users", icon: "people-outline", group: "WORKSPACE" },
+  { name: "Administrators", icon: "key-outline", group: "WORKSPACE" },
+  { name: "Invitations", icon: "mail-outline", group: "WORKSPACE" },
   { name: "Manufacturers", icon: "business-outline", group: "WORKSPACE" },
-  { name: "NAFDAC team", icon: "shield-checkmark-outline", group: "WORKSPACE" },
+  {
+    name: "Certifying bodies",
+    icon: "shield-checkmark-outline",
+    group: "WORKSPACE",
+  },
   { name: "Product reports", icon: "flag-outline", group: "OVERSIGHT" },
   { name: "Verifications", icon: "scan-outline", group: "OVERSIGHT" },
   { name: "Analytics", icon: "bar-chart-outline", group: "OVERSIGHT" },
   { name: "Audit history", icon: "list-outline", group: "OVERSIGHT" },
   { name: "Adverts", icon: "megaphone-outline", group: "OPERATIONS" },
   { name: "Notifications", icon: "notifications-outline", group: "OPERATIONS" },
-  { name: "Wallet", icon: "wallet-outline", group: "OPERATIONS" },
+  { name: "Manufacturer wallets", icon: "wallet-outline", group: "OPERATIONS" },
 ] as const;
 type Page = (typeof menu)[number]["name"] | "Your profile";
 
@@ -49,6 +52,9 @@ export function AdminDashboard() {
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const visibleMenu = menu.filter(
+    (item) => item.name !== "Administrators" || user?.isSuperAdmin,
+  );
   function go(value: Page) {
     setPage(value);
     setOpen(false);
@@ -95,9 +101,9 @@ export function AdminDashboard() {
           Administration workspace
         </div>
         <nav aria-label="Administration navigation">
-          {menu.map((item, index) => (
+          {visibleMenu.map((item, index) => (
             <React.Fragment key={item.name}>
-              {(!index || menu[index - 1].group !== item.group) && (
+              {(!index || visibleMenu[index - 1].group !== item.group) && (
                 <div className="ad-nav-group">{item.group}</div>
               )}
               <button
@@ -130,7 +136,7 @@ export function AdminDashboard() {
             </span>
             <span className="ad-sidebar-person">
               <strong>{user.name}</strong>
-              <small>Admin</small>
+              <small>{user.isSuperAdmin ? "Super Admin" : "Admin"}</small>
             </span>
           </button>
           <button className="ad-nav-item" disabled={busy} onClick={signOut}>
@@ -182,7 +188,9 @@ export function AdminDashboard() {
               <span className="ad-avatar">{user.name.charAt(0)}</span>
               <span>
                 {user.name}
-                <small>Administrator</small>
+                <small>
+                  {user.isSuperAdmin ? "Super Admin" : "Administrator"}
+                </small>
               </span>
             </button>
           </div>
@@ -194,10 +202,14 @@ export function AdminDashboard() {
               <Overview go={go} />
             ) : page === "Users" ? (
               <UserDirectory />
+            ) : page === "Administrators" ? (
+              <Administrators />
+            ) : page === "Invitations" ? (
+              <Invitations />
             ) : page === "Manufacturers" ? (
               <AdminCompanies />
-            ) : page === "NAFDAC team" ? (
-              <AdminOfficers />
+            ) : page === "Certifying bodies" ? (
+              <CertifyingBodies />
             ) : page === "Product reports" ? (
               <AdminCases />
             ) : page === "Verifications" ? (
@@ -210,7 +222,7 @@ export function AdminDashboard() {
               <AdminAdverts />
             ) : page === "Notifications" ? (
               <AdminBroadcasts />
-            ) : page === "Wallet" ? (
+            ) : page === "Manufacturer wallets" ? (
               <AdminWallets />
             ) : (
               <AdminProfile />
@@ -276,9 +288,9 @@ function Overview({ go }: { go: (page: Page) => void }) {
         action={
           <button
             className="ad-button ad-primary"
-            onClick={() => go("NAFDAC team")}
+            onClick={() => go("Certifying bodies")}
           >
-            Manage NAFDAC team ↗
+            Manage Certifying bodies ↗
           </button>
         }
       />
@@ -358,10 +370,10 @@ function Overview({ go }: { go: (page: Page) => void }) {
               <div className="ad-checklist">
                 {[
                   {
-                    title: "Create a NAFDAC officer",
+                    title: "Create a certifying-body officer",
                     done: data.counts.officers > 0,
                     text: "Give an authorised reviewer access to applications and QR batches.",
-                    page: "NAFDAC team" as Page,
+                    page: "Certifying bodies" as Page,
                   },
                   {
                     title: "Receive a company application",
@@ -399,7 +411,7 @@ function Overview({ go }: { go: (page: Page) => void }) {
               <div className="ad-panel-heading">
                 <div>
                   <h2>Company applications</h2>
-                  <p>Awaiting NAFDAC review</p>
+                  <p>Awaiting certifying-body review</p>
                 </div>
                 <button
                   className="ad-text-button"

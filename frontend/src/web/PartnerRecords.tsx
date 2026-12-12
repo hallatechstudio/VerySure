@@ -334,8 +334,9 @@ export function PartnerProducts() {
       />
       {!approved && (
         <div className="ad-notice">
-          Your company must be approved by NAFDAC before you can register or
-          change products. Check Company & account for review feedback.
+          Your company must be approved by the certifying body before you can
+          register or change products. Check Company & account for review
+          feedback.
         </div>
       )}
       <Notice error={list.error} />
@@ -433,7 +434,8 @@ export function PartnerProducts() {
           ) : (
             <div className="ad-help">
               Product details are locked once batch records exist. Register a
-              new product version to preserve the information NAFDAC reviewed.
+              new product version to preserve the information the certifying
+              body reviewed.
             </div>
           )}
         </Modal>
@@ -761,7 +763,7 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
         title={maker ? "QR batches" : "QR batch reviews"}
         description={
           maker
-            ? "Generate new codes or import existing QR images. Every batch is sent to NAFDAC for a separate decision."
+            ? "Generate new codes or import existing QR images. Every batch is sent to the certifying body for a separate decision."
             : "Inspect complete product and batch records, view QR codes and record your approval decision."
         }
         action={
@@ -778,7 +780,8 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
       />
       {maker && !approved && (
         <div className="ad-notice">
-          NAFDAC company approval is required before creating a QR batch.
+          the certifying body company approval is required before creating a QR
+          batch.
         </div>
       )}
       <Notice error={list.error} />
@@ -1004,7 +1007,7 @@ function BatchEditor({
   return (
     <Modal
       title="Create QR batch"
-      subtitle="Submit a product batch for NAFDAC approval"
+      subtitle="Submit a product batch for the certifying body approval"
       onClose={() => {
         if (!busy && !uploadingQr) close();
       }}
@@ -1159,8 +1162,8 @@ function BatchEditor({
           </div>
         )}
         <div className="ad-help">
-          All QR codes in this batch will remain unverified until NAFDAC
-          approves them.{" "}
+          All QR codes in this batch will remain unverified until the certifying
+          body approves them.{" "}
           {manufacturerBatchFeeKobo > 0
             ? `Existing manufacturer activation fee: ${money(manufacturerBatchFeeKobo)}, payable after approval.`
             : "No activation fee is configured."}{" "}
@@ -1184,7 +1187,7 @@ function BatchEditor({
               ? "Submitting batch…"
               : uploadingQr
                 ? "Uploading QR images…"
-                : "Submit batch to NAFDAC"}
+                : "Submit batch to the certifying body"}
           </button>
         </div>
       </form>

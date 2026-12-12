@@ -1,3 +1,4 @@
+import { InviteDialog, Invitations } from "./Invitations";
 import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../store";
@@ -182,8 +183,8 @@ export function AdminCompanies() {
             </p>
           )}
           <div className="ad-help">
-            NAFDAC reviews company applications and QR batches. Account access
-            is managed from Users.
+            The assigned certifying body reviews company applications and QR
+            batches. Account access is managed from Users.
           </div>
           {company.status !== "pending" && (
             <div className="ad-section">
@@ -248,7 +249,7 @@ type Officer = {
   createdAt: string;
   mustChangePassword?: boolean;
 };
-export function AdminOfficers() {
+export function AdminOfficers({ body = "NAFDAC" }: { body?: string }) {
   const { request } = useStore();
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
@@ -256,35 +257,26 @@ export function AdminOfficers() {
   const list = useAdminList<Officer>("/api/admin/users", {
     search: query,
     role: "monitor",
+    organization: body,
     status,
   });
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({
-    name: "",
-    email: "",
-    phone: "",
-    address: "",
-    password: "",
-  });
-  const [visible, setVisible] = useState(false);
+  const [invitationVersion, setInvitationVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const [changing, setChanging] = useState<Officer>();
   function create() {
-    setForm({ name: "", email: "", phone: "", address: "", password: "" });
-    setError("");
-    setVisible(false);
     setOpen(true);
   }
   return (
     <>
       <PageHeading
-        title="NAFDAC team"
-        description="Create officer accounts and manage access to the review workspace."
+        title={`${body} officers`}
+        description="Invite officers by email and manage their access to this review workspace."
         action={
           <button className="ad-button ad-primary" onClick={create}>
-            ＋ Add officer
+            ＋ Invite officer
           </button>
         }
       />
@@ -354,166 +346,36 @@ export function AdminOfficers() {
         {!list.items.length && (
           <Empty
             title={list.busy ? "Loading officers" : "No officers in this view"}
-            text="Create your first NAFDAC officer account so company applications and QR batches can be reviewed."
+            text="Invite an officer to review company applications and QR batches."
             icon="shield-checkmark-outline"
             action={
               <button className="ad-button" onClick={create}>
-                Add officer
+                Invite officer
               </button>
             }
           />
         )}
         {list.pagination}
       </div>
+      <Invitations
+        key={invitationVersion}
+        role="monitor"
+        organization={body}
+        embedded
+      />
       {open && (
-        <Modal
-          title="Add NAFDAC officer"
-          subtitle="The new account can sign in to the web review workspace."
-          onClose={() => {
-            if (!busy) setOpen(false);
+        <InviteDialog
+          role="monitor"
+          organization={body}
+          onClose={() => setOpen(false)}
+          onSent={(email) => {
+            setSuccess(
+              `Invitation sent to ${email}. The officer will choose their own password.`,
+            );
+            setOpen(false);
+            setInvitationVersion((value) => value + 1);
           }}
-        >
-          <form
-            className="ad-form"
-            onSubmit={async (event) => {
-              event.preventDefault();
-              setBusy(true);
-              setError("");
-              try {
-                const account = await request<{ id: string }>(
-                  "/api/admin/monitor-users",
-                  "POST",
-                  { ...form, organization: "NAFDAC" },
-                );
-                setSuccess(
-                  `Officer account created for ${form.email}. Verysure ID: ${account.id}. Share the initial credentials securely; they must change the password on first login.`,
-                );
-                setForm({
-                  name: "",
-                  email: "",
-                  phone: "",
-                  address: "",
-                  password: "",
-                });
-                setOpen(false);
-                await list.refresh();
-              } catch (e) {
-                setError((e as Error).message);
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            <label>
-              Full name
-              <input
-                required
-                maxLength={200}
-                autoComplete="off"
-                value={form.name}
-                onChange={(event) =>
-                  setForm((previous) => ({
-                    ...previous,
-                    name: event.target.value,
-                  }))
-                }
-              />
-            </label>
-            <label>
-              Email address
-              <input
-                type="email"
-                required
-                maxLength={254}
-                autoComplete="off"
-                value={form.email}
-                onChange={(event) =>
-                  setForm((previous) => ({
-                    ...previous,
-                    email: event.target.value,
-                  }))
-                }
-              />
-            </label>
-            <div className="ad-form-grid">
-              <label>
-                Phone number
-                <input
-                  type="tel"
-                  required
-                  value={form.phone}
-                  onChange={(event) =>
-                    setForm((previous) => ({
-                      ...previous,
-                      phone: event.target.value,
-                    }))
-                  }
-                />
-              </label>
-              <label>
-                Organisation
-                <input value="NAFDAC" readOnly />
-              </label>
-            </div>
-            <label>
-              Office address
-              <textarea
-                required
-                maxLength={500}
-                value={form.address}
-                onChange={(event) =>
-                  setForm((previous) => ({
-                    ...previous,
-                    address: event.target.value,
-                  }))
-                }
-              />
-            </label>
-            <label>
-              Initial password
-              <div className="ad-password">
-                <input
-                  type={visible ? "text" : "password"}
-                  minLength={12}
-                  maxLength={128}
-                  autoComplete="new-password"
-                  required
-                  value={form.password}
-                  onChange={(event) =>
-                    setForm((previous) => ({
-                      ...previous,
-                      password: event.target.value,
-                    }))
-                  }
-                />
-                <button
-                  className="ad-text-button"
-                  type="button"
-                  onClick={() => setVisible((value) => !value)}
-                >
-                  {visible ? "Hide" : "Show"}
-                </button>
-              </div>
-              <small>
-                At least 12 characters. An account ID is assigned automatically.
-              </small>
-            </label>
-            <Notice error={error} />
-            <div className="ad-form-footer">
-              <button
-                type="button"
-                className="ad-button"
-                disabled={busy}
-                onClick={() => setOpen(false)}
-              >
-                Cancel
-              </button>
-              <button className="ad-button ad-primary" disabled={busy}>
-                {busy ? "Creating…" : "Create officer account"}
-              </button>
-            </div>
-          </form>
-        </Modal>
+        />
       )}
       {changing && (
         <Modal
@@ -956,8 +818,8 @@ function CaseDetails({
             placeholder="Record your review findings…"
           />
           <small>
-            Only NAFDAC and Admin can read internal notes. Reporters receive
-            status updates.
+            Only the assigned certifying body and Admin can read internal notes.
+            Reporters receive status updates.
           </small>
         </label>
         <Notice error={error} success={success} />

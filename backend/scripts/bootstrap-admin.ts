@@ -28,7 +28,10 @@ export async function bootstrapAdmin(
       throw new Error(
         "Bootstrap refuses to replace a manufacturer or regulator role.",
       );
-    await tx.user.update({ where: { id: user.id }, data: { role: "admin" } });
+    await tx.user.update({
+      where: { id: user.id },
+      data: { role: "admin", isSuperAdmin: true },
+    });
     await tx.session.deleteMany({ where: { userId: user.id } });
     await tx.auditLog.create({
       data: {

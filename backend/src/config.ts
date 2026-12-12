@@ -21,6 +21,12 @@ const schema = z.object({
     .min(100)
     .max(100_000_000)
     .default(100000),
+  CUSTOMER_SUBSCRIPTION_PRICE_KOBO: z.coerce
+    .number()
+    .int()
+    .min(100)
+    .max(100_000_000)
+    .default(500000),
   PAYSTACK_SECRET_KEY: z.string().optional(),
   ALLOW_DEMO_PAYMENTS: z
     .string()
@@ -30,6 +36,14 @@ const schema = z.object({
     .string()
     .default("http://localhost:8081,http://localhost:8082"),
   PUBLIC_API_URL: z.url().default("http://localhost:4000"),
+  WEB_APP_URL: z
+    .url()
+    .refine(
+      (value) => ["http:", "https:"].includes(new URL(value).protocol),
+      "WEB_APP_URL must use HTTP or HTTPS",
+    )
+    .default("http://localhost:8081"),
+  EMAIL_PROVIDER: z.enum(["smtp", "resend", "disabled"]).optional(),
   UPLOAD_DIR: z.string().default("./uploads"),
   PHOTO_STORAGE: z.enum(["database", "local"]).default("database"),
   RESEND_API_KEY: z.string().optional(),
@@ -47,6 +61,13 @@ const schema = z.object({
   PAYMENT_WEBHOOK_SECRET: z.string().optional(),
 });
 export const config = schema.parse(process.env);
+if (
+  config.NODE_ENV === "production" &&
+  !config.WEB_APP_URL.startsWith("https://")
+)
+  throw new Error(
+    "Production requires an HTTPS WEB_APP_URL for email invitation links.",
+  );
 if (
   config.PAYMENT_PROVIDER === "paystack" &&
   !/^sk_(test|live)_[a-zA-Z0-9]+$/.test(config.PAYSTACK_SECRET_KEY || "")

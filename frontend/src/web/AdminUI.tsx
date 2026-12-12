@@ -315,7 +315,7 @@ export function date(value?: string) {
 }
 export function actionName(value: string) {
   const labels: Record<string, string> = {
-    "monitor.create": "NAFDAC officer created",
+    "monitor.create": "certifying body officer created",
     "user.status": "Account access changed",
     "manufacturer.review": "Company reviewed",
     "manufacturer.status": "Company status changed",

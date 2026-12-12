@@ -8,6 +8,8 @@ assert.ok(
   "Tests only run against the dedicated verysure_test database.",
 );
 process.env.NODE_ENV = "test";
+process.env.PAYMENT_PROVIDER = "demo";
+process.env.ALLOW_DEMO_PAYMENTS = "true";
 process.env.MANUFACTURER_BATCH_FEE_KOBO = "100000";
 process.env.DATABASE_URL = testUrl;
 process.env.UPLOAD_DIR = "./.local/test-uploads";
@@ -402,7 +404,8 @@ test("zero-balance wallets can verify without a debit", async () => {
   assert.equal(response.json().chargedKobo, 0);
   assert.equal(await db.verification.count(), count + 1);
 });
-test("concurrent transfers cannot overdraw and both ledger sides balance", async () => {
+test("historical transfer ledger remains balanced while wallet transfer endpoints are disabled", async () => {
+  const { sendMoney } = await import("../src/wallet.js");
   await db.wallet.update({
     where: { userId: "104286" },
     data: { balanceKobo: 20000 },
@@ -411,47 +414,44 @@ test("concurrent transfers cannot overdraw and both ledger sides balance", async
     where: { userId: "104287" },
     data: { balanceKobo: 0 },
   });
-  const results = await Promise.all(
+  const results = await Promise.allSettled(
     Array.from({ length: 10 }, () =>
-      send("/api/wallet/transfer", {
-        recipientId: "104287",
-        amountKobo: 5000,
-        idempotencyKey: randomUUID(),
-      }),
+      sendMoney("104286", "104287", 5000, randomUUID()),
     ),
   );
-  assert.equal(results.filter((r) => r.statusCode === 200).length, 4);
-  assert.equal(results.filter((r) => r.statusCode === 402).length, 6);
+  assert.equal(results.filter((item) => item.status === "fulfilled").length, 4);
   assert.equal(
-    (await db.wallet.findUniqueOrThrow({ where: { userId: "104286" } }))
-      .balanceKobo,
-    0,
-  );
-  assert.equal(
-    (await db.wallet.findUniqueOrThrow({ where: { userId: "104287" } }))
-      .balanceKobo,
-    20000,
+    results.filter(
+      (item) => item.status === "rejected" && item.reason.statusCode === 402,
+    ).length,
+    6,
   );
   const ledger = await db.walletTransaction.aggregate({
     where: { type: { in: ["transfer_in", "transfer_out"] } },
     _sum: { amountKobo: true },
   });
   assert.equal(ledger._sum.amountKobo, 0);
-  const idem = randomUUID();
-  const [a, b] = await Promise.all(
-    [1, 2].map(() =>
-      send(
-        "/api/wallet/transfer",
-        { recipientId: "104286", amountKobo: 1000, idempotencyKey: idem },
-        "retailer",
-      ),
-    ),
+  assert.equal(
+    (
+      await send("/api/wallet/transfer", {
+        recipientId: "104287",
+        amountKobo: 100,
+        idempotencyKey: randomUUID(),
+      })
+    ).statusCode,
+    410,
   );
-  assert.equal(a.statusCode, 200);
-  assert.equal(a.json().id, b.json().id);
+  assert.equal(
+    (await app.inject({ url: "/api/wallet/recipient/104287", headers: auth() }))
+      .statusCode,
+    410,
+  );
 });
+
 test("demo settlement is idempotent, owned and cancellation prevents credit", async () => {
-  const created = await send("/api/payments", {
+  const fund = (url: string, payload: unknown, account = "manufacturer") =>
+    send(url, payload, account);
+  const created = await fund("/api/payments", {
     amountKobo: 10000,
     method: "Moniepoint transfer",
     idempotencyKey: randomUUID(),
@@ -459,12 +459,12 @@ test("demo settlement is idempotent, owned and cancellation prevents credit", as
   assert.equal(created.statusCode, 200);
   const id = created.json().id;
   assert.equal(
-    (await send(`/api/payments/${id}/confirm-demo`, {}, "retailer")).statusCode,
+    (await fund(`/api/payments/${id}/confirm-demo`, {}, "retailer")).statusCode,
     404,
   );
   const results = await Promise.all(
     Array.from({ length: 5 }, () =>
-      send(`/api/payments/${id}/confirm-demo`, {}),
+      fund(`/api/payments/${id}/confirm-demo`, {}),
     ),
   );
   assert.ok(results.every((r) => r.statusCode === 200));
@@ -473,15 +473,15 @@ test("demo settlement is idempotent, owned and cancellation prevents credit", as
     1,
   );
   const pending = (
-    await send("/api/payments", {
+    await fund("/api/payments", {
       amountKobo: 10000,
       method: "International card",
       idempotencyKey: randomUUID(),
     })
   ).json();
-  await send(`/api/payments/${pending.id}/cancel`, {});
+  await fund(`/api/payments/${pending.id}/cancel`, {});
   assert.equal(
-    (await send(`/api/payments/${pending.id}/confirm-demo`, {})).statusCode,
+    (await fund(`/api/payments/${pending.id}/confirm-demo`, {})).statusCode,
     409,
   );
 });
@@ -864,6 +864,8 @@ test("private photo uploads validate bytes and expire signed links", async () =>
 });
 
 test("Paystack checkout, owner-only verification, signed webhooks and retries credit once", async () => {
+  const fund = (url: string, payload: unknown, account = "manufacturer") =>
+    send(url, payload, account);
   const original = { ...config };
   Object.assign(config, {
     PAYMENT_PROVIDER: "paystack",
@@ -924,8 +926,8 @@ test("Paystack checkout, owner-only verification, signed webhooks and retries cr
       idempotencyKey: randomUUID(),
     };
     const responses = await Promise.all([
-      send("/api/payments", input),
-      send("/api/payments", input),
+      fund("/api/payments", input),
+      fund("/api/payments", input),
     ]);
     for (const response of responses)
       assert.equal(response.statusCode, 200, response.body);
@@ -934,32 +936,32 @@ test("Paystack checkout, owner-only verification, signed webhooks and retries cr
     assert.equal(initialized, 1);
     assert.equal(payment.provider, "paystack");
     assert.equal(
-      (await send(`/api/payments/${payment.id}/confirm-demo`, {})).statusCode,
+      (await fund(`/api/payments/${payment.id}/confirm-demo`, {})).statusCode,
       403,
     );
     assert.equal(
-      (await send(`/api/payments/${payment.id}/cancel`, {})).statusCode,
+      (await fund(`/api/payments/${payment.id}/cancel`, {})).statusCode,
       409,
     );
     assert.equal(
-      (await send(`/api/payments/${payment.id}/verify`, {}, "manufacturer"))
+      (await fund(`/api/payments/${payment.id}/verify`, {}, "foods"))
         .statusCode,
       404,
     );
     const before = await db.wallet.findUniqueOrThrow({
-      where: { userId: "104286" },
+      where: { userId: "104288" },
     });
-    const pending = await send(`/api/payments/${payment.id}/verify`, {});
+    const pending = await fund(`/api/payments/${payment.id}/verify`, {});
     assert.equal(pending.json().status, "pending");
     assert.equal(
-      (await db.wallet.findUniqueOrThrow({ where: { userId: "104286" } }))
+      (await db.wallet.findUniqueOrThrow({ where: { userId: "104288" } }))
         .balanceKobo,
       before.balanceKobo,
     );
     transactionStatus = "success";
     amount = 25000;
     assert.equal(
-      (await send(`/api/payments/${payment.id}/verify`, {})).statusCode,
+      (await fund(`/api/payments/${payment.id}/verify`, {})).statusCode,
       409,
     );
     amount = 12500;
@@ -1008,12 +1010,12 @@ test("Paystack checkout, owner-only verification, signed webhooks and retries cr
     const outcomes = await Promise.all([
       webhook(event),
       webhook(event),
-      send(`/api/payments/${payment.id}/verify`, {}),
+      fund(`/api/payments/${payment.id}/verify`, {}),
     ]);
     for (const outcome of outcomes)
       assert.equal(outcome.statusCode, 200, outcome.body);
     assert.equal(
-      (await db.wallet.findUniqueOrThrow({ where: { userId: "104286" } }))
+      (await db.wallet.findUniqueOrThrow({ where: { userId: "104288" } }))
         .balanceKobo,
       before.balanceKobo + 12500,
     );
@@ -1564,7 +1566,7 @@ test("existing QR images are decoded, stored and approved with case-sensitive UR
   assert.equal(legacy.json().verdict, "UNKNOWN");
 });
 
-test("removed certifying body cannot register, be provisioned, sign in or use an old session", async () => {
+test("unregistered certifying body cannot register, be provisioned, sign in or use an old session", async () => {
   const forbiddenAgency = await app.inject({
     method: "POST",
     remoteAddress: "198.51.100.70",
@@ -1579,7 +1581,7 @@ test("removed certifying body cannot register, be provisioned, sign in or use an
       company: "Test Company",
       rc: "TEST-REMOVED-AGENCY",
       category: "Food",
-      agency: "SON",
+      agency: "UNREGISTERED",
     },
   });
   assert.equal(forbiddenAgency.statusCode, 400);
@@ -1592,7 +1594,7 @@ test("removed certifying body cannot register, be provisioned, sign in or use an
       phone: "08099998887",
       password: "Example-password-123",
       address: "Test address",
-      organization: "SON",
+      organization: "UNREGISTERED",
     },
     "admin",
   );
@@ -1606,7 +1608,7 @@ test("removed certifying body cannot register, be provisioned, sign in or use an
       passwordHash: await hashPassword("Example-password-123"),
       address: "Test fixture",
       role: "monitor",
-      organization: "SON",
+      organization: "UNREGISTERED",
       wallet: { create: {} },
     },
   });
@@ -1750,7 +1752,10 @@ test("first-admin bootstrap requires explicit promotion and preserves registered
     "consumer",
   );
   // Change only disposable fixtures in the guarded local test database.
-  await db.user.update({ where: { id: "104290" }, data: { role: "consumer" } });
+  await db.user.update({
+    where: { id: "104290" },
+    data: { role: "consumer", isSuperAdmin: false },
+  });
   await bootstrapAdmin(email, true);
   const after = await db.user.findUniqueOrThrow({
     where: { email },
@@ -1767,10 +1772,13 @@ test("first-admin bootstrap requires explicit promotion and preserves registered
     }),
     1,
   );
-  await db.user.update({ where: { id: "104290" }, data: { role: "admin" } });
+  await db.user.update({
+    where: { id: "104290" },
+    data: { role: "admin", isSuperAdmin: true },
+  });
   await db.user.update({
     where: { id: before.id },
-    data: { role: before.role },
+    data: { role: before.role, isSuperAdmin: false },
   });
 });
 
@@ -3757,5 +3765,960 @@ test("Admin broadcasts target roles once and advert pictures publish, replace an
     );
   } finally {
     await communicationApp.close();
+  }
+});
+
+test("SON and added certifying bodies support scoped registration, approvals, reports and officer access", async () => {
+  const bodyApp = await buildApp({ logger: false });
+  const call = (
+    url: string,
+    payload?: Record<string, unknown>,
+    headers: Record<string, string> = auth("admin"),
+    method = payload ? "POST" : "GET",
+  ) =>
+    bodyApp.inject({
+      method: method as "GET" | "POST" | "PATCH",
+      url,
+      headers,
+      payload,
+    });
+  const login = async (email: string, password: string) => {
+    const response = await call(
+      "/api/auth/login",
+      { identifier: email, password },
+      { "x-client-type": "native", "x-app-surface": "dashboard" },
+    );
+    assert.equal(response.statusCode, 200, response.body);
+    return { authorization: `Bearer ${response.json().token}` };
+  };
+  const initial = "Certify-first-2026";
+  const customCode = `QA${randomUUID().slice(0, 8).toUpperCase()}`;
+  const provider = config.OTP_PROVIDER;
+  try {
+    assert.ok(
+      (await call("/api/certifying-bodies", undefined, {}))
+        .json()
+        .items.some((body: { code: string }) => body.code === "SON"),
+    );
+    assert.equal(
+      (await call("/api/admin/certifying-bodies", undefined, auth("consumer")))
+        .statusCode,
+      403,
+    );
+    assert.equal(
+      (
+        await call("/api/admin/certifying-bodies", {
+          code: customCode,
+          name: "Quality Review Authority",
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await call("/api/admin/certifying-bodies", {
+          code: customCode,
+          name: "Duplicate",
+        })
+      ).statusCode,
+      409,
+    );
+    const officerResponse = await call("/api/admin/monitor-users", {
+      id: "780001",
+      name: "SON Integration Officer",
+      email: "son-integration@example.test",
+      phone: "08099117801",
+      address: "SON office",
+      password: initial,
+      organization: "SON",
+    });
+    assert.equal(officerResponse.statusCode, 200, officerResponse.body);
+    const son = await login("son-integration@example.test", initial);
+    assert.equal(
+      (await call("/api/workspace/overview", undefined, son)).statusCode,
+      403,
+    );
+    assert.equal(
+      (
+        await call(
+          "/api/auth/change-password",
+          {
+            currentPassword: initial,
+            newPassword: "SON-private-2026",
+            confirmPassword: "SON-private-2026",
+          },
+          son,
+        )
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (await call("/api/workspace/overview", undefined, son)).statusCode,
+      200,
+    );
+    const customOfficer = await call("/api/admin/monitor-users", {
+      id: "780002",
+      name: "Quality Officer",
+      email: "qa-integration@example.test",
+      phone: "08099117802",
+      address: "QA office",
+      password: initial,
+      organization: customCode,
+    });
+    assert.equal(customOfficer.statusCode, 200, customOfficer.body);
+    const qa = await login("qa-integration@example.test", initial);
+    assert.equal(
+      (
+        await call(
+          "/api/auth/change-password",
+          {
+            currentPassword: initial,
+            newPassword: "QA-private-2026",
+            confirmPassword: "QA-private-2026",
+          },
+          qa,
+        )
+      ).statusCode,
+      200,
+    );
+    config.OTP_PROVIDER = "demo";
+    const challenge = await call(
+      "/api/auth/request-code",
+      {
+        name: "SON Manufacturer",
+        email: "son-maker@example.test",
+        phone: "08099117803",
+        password: "Manufacturer-private-2026",
+        address: "Factory",
+        role: "manufacturer",
+        company: "SON Manufacturing",
+        rc: "SON-INTEGRATION",
+        category: "Electrical goods",
+        agency: "SON",
+      },
+      {},
+    );
+    assert.equal(challenge.statusCode, 200, challenge.body);
+    const registration = await call(
+      "/api/auth/register",
+      {
+        challengeId: challenge.json().challengeId,
+        code: challenge.json().demoCode,
+      },
+      { "x-client-type": "native" },
+    );
+    assert.equal(registration.statusCode, 200, registration.body);
+    const maker = { authorization: `Bearer ${registration.json().token}` };
+    const state = (await call("/api/state", undefined, maker)).json();
+    const makerId = state.actorId;
+    assert.equal(
+      state.manufacturers.find((item: { id: string }) => item.id === makerId)
+        .agency,
+      "SON",
+    );
+    const jpeg = await (
+      await import("sharp")
+    )
+      .default({
+        create: { width: 2, height: 2, channels: 3, background: "#ffffff" },
+      })
+      .jpeg()
+      .toBuffer();
+    const document = await db.photo.create({
+      data: {
+        userId: makerId,
+        storageKey: `son-document-${randomUUID()}`,
+        data: new Uint8Array(jpeg),
+      },
+    });
+    await db.manufacturer.update({
+      where: { id: makerId },
+      data: { documentPhotoIds: [document.id] },
+    });
+    assert.equal(
+      (await call(`/api/photos/${document.id}/link`, undefined, son))
+        .statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await call(
+          `/api/photos/${document.id}/link`,
+          undefined,
+          auth("monitor"),
+        )
+      ).statusCode,
+      404,
+    );
+    const sonCompanies = (
+      await call("/api/monitor/manufacturers", undefined, son)
+    ).json();
+    assert.ok(
+      sonCompanies.items.some((item: { id: string }) => item.id === makerId),
+    );
+    assert.ok(
+      !(await call("/api/monitor/manufacturers", undefined, auth("monitor")))
+        .json()
+        .items.some((item: { id: string }) => item.id === makerId),
+    );
+    assert.equal(
+      (
+        await call(
+          `/api/monitor/manufacturers/${makerId}/review`,
+          { status: "approved" },
+          auth("monitor"),
+        )
+      ).statusCode,
+      403,
+    );
+    assert.equal(
+      (
+        await call(
+          `/api/monitor/manufacturers/${makerId}/review`,
+          { status: "approved" },
+          son,
+        )
+      ).statusCode,
+      200,
+    );
+    const product = await call(
+      "/api/products",
+      {
+        name: "SON reviewed cable",
+        category: "Electrical",
+        unit: "1 roll",
+        regulatory: "SON TEST",
+      },
+      maker,
+    );
+    assert.equal(product.statusCode, 200, product.body);
+    const batch = await call(
+      "/api/batches",
+      {
+        productId: product.json().id,
+        number: "INTEGRATION-CABLE",
+        quantity: 2,
+        manufactured: "2026-01-01",
+        expires: "2030-01-01",
+        type: "qr",
+      },
+      maker,
+    );
+    assert.equal(batch.statusCode, 200, batch.body);
+    const batchId = batch.json().id;
+    assert.equal(
+      (
+        await call(
+          `/api/monitor/batches/${batchId}/review`,
+          { status: "approved" },
+          auth("monitor"),
+        )
+      ).statusCode,
+      403,
+    );
+    assert.equal(
+      (
+        await call(
+          `/api/monitor/batches/${batchId}/review`,
+          { status: "approved" },
+          son,
+        )
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await call(
+          `/api/monitor/batches/${batchId}/codes`,
+          undefined,
+          auth("monitor"),
+        )
+      ).statusCode,
+      403,
+    );
+    const code = (await db.productCode.findFirstOrThrow({ where: { batchId } }))
+      .value;
+    const evidence = await db.photo.create({
+      data: {
+        userId: "104286",
+        storageKey: `son-report-${randomUUID()}`,
+        data: new Uint8Array(jpeg),
+      },
+    });
+    const report = await call(
+      "/api/reports",
+      {
+        product: "SON reviewed cable",
+        code,
+        photoId: evidence.id,
+        description: "The cable packaging appears damaged.",
+      },
+      auth("consumer"),
+    );
+    assert.equal(report.statusCode, 200, report.body);
+    assert.equal(report.json().agency, "SON");
+    const reportId = report.json().id;
+    assert.equal(
+      (await call(`/api/photos/${evidence.id}/link`, undefined, son))
+        .statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await call(
+          `/api/photos/${evidence.id}/link`,
+          undefined,
+          auth("monitor"),
+        )
+      ).statusCode,
+      404,
+    );
+    assert.ok(
+      (await call("/api/monitor/reports", undefined, son))
+        .json()
+        .items.some((item: { id: string }) => item.id === reportId),
+    );
+    assert.ok(
+      !(await call("/api/monitor/reports", undefined, auth("monitor")))
+        .json()
+        .items.some((item: { id: string }) => item.id === reportId),
+    );
+    assert.equal(
+      (
+        await call(
+          `/api/reports/${reportId}/history`,
+          undefined,
+          auth("monitor"),
+        )
+      ).statusCode,
+      404,
+    );
+    assert.equal(
+      (
+        await call(
+          `/api/reports/${reportId}/status`,
+          { status: "resolved" },
+          auth("monitor"),
+          "PATCH",
+        )
+      ).statusCode,
+      404,
+    );
+    assert.equal(
+      (
+        await call(
+          `/api/reports/${reportId}/status`,
+          { status: "resolved", note: "SON inspection completed" },
+          son,
+          "PATCH",
+        )
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (await call("/api/analytics", undefined, son)).json().scope,
+      "SON",
+    );
+    const nafState = (
+      await call("/api/state", undefined, auth("monitor"))
+    ).json();
+    assert.ok(
+      !nafState.products.some(
+        (item: { id: string }) => item.id === product.json().id,
+      ),
+    );
+    assert.ok(
+      !nafState.reports.some((item: { id: string }) => item.id === reportId),
+    );
+    assert.equal(
+      (
+        await call(
+          `/api/admin/certifying-bodies/${customCode}`,
+          { name: "Quality Review Authority", active: false },
+          auth("admin"),
+          "PATCH",
+        )
+      ).statusCode,
+      200,
+    );
+    assert.equal((await call("/api/state", undefined, qa)).statusCode, 401);
+    assert.ok(
+      !(await call("/api/certifying-bodies", undefined, {}))
+        .json()
+        .items.some((body: { code: string }) => body.code === customCode),
+    );
+    assert.equal(
+      (
+        await call("/api/admin/monitor-users", {
+          name: "Blocked body officer",
+          email: "blocked-qa@example.test",
+          phone: "08099117804",
+          address: "Office",
+          password: initial,
+          organization: customCode,
+        })
+      ).statusCode,
+      400,
+    );
+  } finally {
+    config.OTP_PROVIDER = provider;
+    await bodyApp.close();
+  }
+});
+
+test("Super Admin email invitations grant only intended access, expire, revoke and accept once", async () => {
+  const mailer = await import("nodemailer");
+  const inviteApp = await buildApp({ logger: false });
+  const original = { ...config };
+  Object.assign(config, {
+    EMAIL_PROVIDER: "smtp",
+    SMTP_HOST: "smtp.example.test",
+    SMTP_PORT: 465,
+    SMTP_USER: "mailer@example.test",
+    SMTP_PASS: "private-fixture-password",
+    MAIL_FROM: "Verysure <mailer@example.test>",
+  });
+  const messages: { to?: unknown; html?: unknown; text?: unknown }[] = [];
+  let fail = false;
+  const transport = mock.method(mailer.default, "createTransport", () => ({
+    async sendMail(message: { to?: unknown; html?: unknown; text?: unknown }) {
+      if (fail) throw new Error("private-fixture-password provider error");
+      messages.push(message);
+      return { accepted: [message.to] };
+    },
+    close() {},
+  }));
+  const call = (
+    url: string,
+    payload?: Record<string, unknown>,
+    headers: Record<string, string> = auth("admin"),
+    method = payload ? "POST" : "GET",
+  ) =>
+    inviteApp.inject({
+      url,
+      method: method as "GET" | "POST" | "PATCH",
+      headers,
+      payload,
+    });
+  const tokenFromMail = () => {
+    const token = String(messages.at(-1)?.text).match(
+      /#token=([a-f0-9]{64})/,
+    )?.[1];
+    assert.ok(token);
+    return token;
+  };
+  const accept = (token: string, phone: string) =>
+    call(
+      "/api/auth/invitations/accept",
+      {
+        token,
+        phone,
+        address: "Verysure test office",
+        password: "My-private-admin-2026",
+        confirmPassword: "My-private-admin-2026",
+      },
+      {},
+    );
+  try {
+    assert.equal(
+      (await db.user.findUniqueOrThrow({ where: { id: "104290" } }))
+        .isSuperAdmin,
+      true,
+    );
+    const response = await call("/api/admin/invitations", {
+      name: "Invited Administrator",
+      email: "invited-admin@example.test",
+      role: "admin",
+    });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.json().sent, true);
+    assert.ok(!response.body.includes("token"));
+    const token = tokenFromMail();
+    const stored = await db.accountInvitation.findUniqueOrThrow({
+      where: { id: response.json().id },
+    });
+    assert.notEqual(stored.tokenHash, token);
+    assert.equal(stored.deliveryStatus, "sent");
+    assert.equal(await db.user.count({ where: { email: stored.email } }), 0);
+    assert.match(String(messages.at(-1)?.html), /Accept invitation/);
+    assert.match(String(messages.at(-1)?.html), /#C42121/);
+    assert.ok(!String(messages.at(-1)?.text).includes("My-private-admin-2026"));
+    const preview = await call("/api/auth/invitations/inspect", { token }, {});
+    assert.equal(preview.statusCode, 200, preview.body);
+    assert.equal(preview.json().role, "admin");
+    const results = await Promise.all([
+      accept(token, "08099118701"),
+      accept(token, "08099118701"),
+    ]);
+    assert.deepEqual(results.map((item) => item.statusCode).sort(), [200, 410]);
+    assert.equal(
+      (await call("/api/auth/invitations/inspect", { token }, {})).statusCode,
+      410,
+    );
+    const admin = await db.user.findUniqueOrThrow({
+      where: { email: stored.email },
+      include: { wallet: true },
+    });
+    assert.equal(admin.isSuperAdmin, false);
+    assert.equal(admin.mustChangePassword, false);
+    assert.equal(admin.wallet?.balanceKobo, 0);
+    assert.ok(await checkPassword("My-private-admin-2026", admin.passwordHash));
+    const login = await call(
+      "/api/auth/login",
+      { identifier: admin.email, password: "My-private-admin-2026" },
+      { "x-client-type": "native", "x-app-surface": "admin" },
+    );
+    assert.equal(login.statusCode, 200, login.body);
+    const regular = { authorization: "Bearer " + login.json().token };
+    assert.equal(
+      (await call("/api/admin/overview", undefined, regular)).statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await call(
+          "/api/admin/invitations",
+          {
+            name: "Privilege escalation",
+            email: "escalation@example.test",
+            role: "admin",
+          },
+          regular,
+        )
+      ).statusCode,
+      403,
+    );
+    assert.equal(
+      (
+        await call(
+          "/api/admin/users/104290",
+          { status: "suspended" },
+          regular,
+          "PATCH",
+        )
+      ).statusCode,
+      403,
+    );
+    assert.equal(
+      (
+        await call("/api/admin/invitations", {
+          name: "Privilege escalation",
+          email: "escalation@example.test",
+          role: "admin",
+          isSuperAdmin: true,
+        })
+      ).statusCode,
+      400,
+    );
+    assert.equal(
+      (
+        await call("/api/admin/invitations", {
+          name: "Existing consumer",
+          email: "consumer@verysure.ng",
+          role: "admin",
+        })
+      ).statusCode,
+      409,
+    );
+    assert.equal(
+      (
+        await call(
+          "/api/admin/invitations",
+          { name: "Cannot send", email: "nobody@example.test", role: "admin" },
+          auth("consumer"),
+        )
+      ).statusCode,
+      403,
+    );
+    const officerInvite = await call(
+      "/api/admin/invitations",
+      {
+        name: "SON Invited Officer",
+        email: "invited-son@example.test",
+        role: "monitor",
+        organization: "SON",
+      },
+      regular,
+    );
+    assert.equal(officerInvite.statusCode, 200, officerInvite.body);
+    const officerToken = tokenFromMail();
+    assert.equal((await accept(officerToken, "08099118702")).statusCode, 200);
+    const officer = await db.user.findUniqueOrThrow({
+      where: { email: "invited-son@example.test" },
+    });
+    assert.equal(officer.role, "monitor");
+    assert.equal(officer.organization, "SON");
+    assert.equal(officer.isSuperAdmin, false);
+    const list = (
+      await call("/api/admin/invitations", undefined, regular)
+    ).json();
+    assert.ok(
+      list.items.every((item: { role: string }) => item.role === "monitor"),
+    );
+    assert.ok(!JSON.stringify(list).includes("tokenHash"));
+    assert.equal(
+      (
+        await call(
+          "/api/admin/invitations/" + response.json().id + "/resend",
+          {},
+          regular,
+        )
+      ).statusCode,
+      403,
+    );
+    const pending = await call("/api/admin/invitations", {
+      name: "Pending Officer",
+      email: "pending-officer@example.test",
+      role: "monitor",
+      organization: "SON",
+    });
+    assert.equal(pending.statusCode, 200, pending.body);
+    const oldToken = tokenFromMail();
+    await db.accountInvitation.update({
+      where: { id: pending.json().id },
+      data: { expiresAt: new Date(Date.now() - 1000) },
+    });
+    assert.equal(
+      (await call("/api/auth/invitations/inspect", { token: oldToken }, {}))
+        .statusCode,
+      410,
+    );
+    assert.equal(
+      (
+        await call(
+          "/api/admin/invitations/" + pending.json().id + "/resend",
+          {},
+        )
+      ).statusCode,
+      200,
+    );
+    const freshToken = tokenFromMail();
+    assert.notEqual(freshToken, oldToken);
+    assert.equal(
+      (await call("/api/auth/invitations/inspect", { token: oldToken }, {}))
+        .statusCode,
+      410,
+    );
+    assert.equal(
+      (
+        await call(
+          "/api/admin/invitations/" + pending.json().id + "/revoke",
+          {},
+        )
+      ).statusCode,
+      200,
+    );
+    assert.equal((await accept(freshToken, "08099118703")).statusCode, 410);
+    fail = true;
+    const failed = await call("/api/admin/invitations", {
+      name: "Delivery Retry",
+      email: "retry-invite@example.test",
+      role: "admin",
+    });
+    assert.equal(failed.statusCode, 502, failed.body);
+    assert.ok(!failed.body.includes("private-fixture-password"));
+    const failedRow = await db.accountInvitation.findUniqueOrThrow({
+      where: { email: "retry-invite@example.test" },
+    });
+    assert.equal(failedRow.deliveryStatus, "failed");
+    assert.equal(failedRow.tokenHash, null);
+    assert.equal(await db.user.count({ where: { email: failedRow.email } }), 0);
+    fail = false;
+    assert.equal(
+      (await call("/api/admin/invitations/" + failedRow.id + "/resend", {}))
+        .statusCode,
+      200,
+    );
+    assert.equal(
+      (await accept(tokenFromMail(), "08099118704")).statusCode,
+      200,
+    );
+    const management = await call(
+      "/api/admin/users/" + admin.id,
+      { status: "suspended" },
+      auth("admin"),
+      "PATCH",
+    );
+    assert.equal(management.statusCode, 200, management.body);
+    assert.equal(
+      (await call("/api/admin/overview", undefined, regular)).statusCode,
+      401,
+    );
+    assert.equal(
+      (await db.user.findUniqueOrThrow({ where: { id: "104290" } })).status,
+      "active",
+    );
+  } finally {
+    transport.mock.restore();
+    Object.assign(config, original);
+    await inviteApp.close();
+  }
+});
+
+test("manufacturer-only funding and consumer/retailer-only optional services are enforced", async () => {
+  const policyApp = await buildApp({ logger: false });
+  try {
+    for (const role of [
+      "consumer",
+      "retailer",
+      "wholesaler",
+      "manufacturer",
+      "monitor",
+      "admin",
+    ]) {
+      const catalog = await policyApp.inject({
+        url: "/api/services/catalog",
+        headers: auth(role),
+      });
+      assert.equal(
+        catalog.statusCode,
+        ["consumer", "retailer"].includes(role) ? 200 : 403,
+        catalog.body,
+      );
+      if (catalog.statusCode === 200) {
+        assert.equal(catalog.json().scanningIsFree, true);
+        assert.equal(catalog.json().billingModel, "subscription");
+        assert.equal(catalog.json().subscription.amountKobo, 500000);
+        assert.equal(catalog.json().subscription.interval, "month");
+        assert.equal(catalog.json().subscription.available, false);
+        assert.equal(catalog.json().services.length, 2);
+        assert.ok(
+          catalog
+            .json()
+            .services.every(
+              (service: { available: boolean; priceKobo: number | null }) =>
+                service.priceKobo === null,
+            ),
+        );
+      }
+      if (role !== "manufacturer") {
+        const payment = await policyApp.inject({
+          method: "POST",
+          url: "/api/payments",
+          headers: auth(role),
+          payload: {
+            amountKobo: 10000,
+            method: "Paystack checkout",
+            idempotencyKey: randomUUID(),
+          },
+        });
+        assert.equal(payment.statusCode, 403, payment.body);
+      }
+      const transfer = await policyApp.inject({
+        method: "POST",
+        url: "/api/wallet/transfer",
+        headers: auth(role),
+        payload: {
+          recipientId: "104287",
+          amountKobo: 10000,
+          idempotencyKey: randomUUID(),
+        },
+      });
+      assert.equal(transfer.statusCode, 410);
+    }
+  } finally {
+    await policyApp.close();
+  }
+});
+
+test("customer subscriptions verify payments once, restrict access and match manufacturer declarations", async () => {
+  const original = { ...config };
+  Object.assign(config, {
+    PAYMENT_PROVIDER: "paystack",
+    PAYSTACK_SECRET_KEY: "sk_test_subscriptionFixture",
+    ALLOW_DEMO_PAYMENTS: false,
+  });
+  let amount = 500000;
+  let status = "pending";
+  let initialized = 0;
+  const fetchMock = mock.method(
+    globalThis,
+    "fetch",
+    async (url: string | URL | Request, init?: RequestInit) => {
+      const address = String(url);
+      if (address.endsWith("/initialize")) {
+        initialized++;
+        const body = JSON.parse(String(init?.body));
+        assert.equal(body.amount, "500000");
+        assert.ok(body.callback_url.endsWith("/api/services/callback"));
+        return new Response(
+          JSON.stringify({
+            status: true,
+            data: {
+              reference: body.reference,
+              authorization_url:
+                "https://checkout.paystack.com/subscription-fixture",
+            },
+          }),
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          status: true,
+          data: {
+            reference: address.split("/").pop(),
+            status,
+            amount,
+            currency: "NGN",
+            domain: "test",
+          },
+        }),
+      );
+    },
+  );
+  try {
+    const check = {
+      code: "SUB-ALLERGY-TEST",
+      concerns: ["milk", "peanuts", "soy"],
+    };
+    assert.equal((await send("/api/services/check", check)).statusCode, 403);
+    assert.equal(
+      (
+        await send(
+          "/api/services/checkout",
+          { idempotencyKey: randomUUID() },
+          "wholesaler",
+        )
+      ).statusCode,
+      403,
+    );
+    const input = {
+      idempotencyKey: `mobile-${Date.now().toString(36)}-abcdefgh`,
+    };
+    const [payment, retry] = await Promise.all([
+      send("/api/services/checkout", input),
+      send("/api/services/checkout", input),
+    ]);
+    assert.equal(payment.statusCode, 200, payment.body);
+    assert.equal(retry.statusCode, 200, retry.body);
+    const id = payment.json().id;
+    assert.equal(retry.json().id, id);
+    assert.equal(initialized, 1);
+    assert.equal((await send("/api/services/checkout", input)).json().id, id);
+    assert.equal(
+      (await send(`/api/services/orders/${id}/verify`, {}, "retailer"))
+        .statusCode,
+      404,
+    );
+    assert.equal(
+      (await send(`/api/services/orders/${id}/verify`, {})).json().status,
+      "pending",
+    );
+    status = "success";
+    amount = 1;
+    assert.equal(
+      (await send(`/api/services/orders/${id}/verify`, {})).statusCode,
+      409,
+    );
+    amount = 500000;
+    const verified = await send(`/api/services/orders/${id}/verify`, {});
+    assert.equal(verified.statusCode, 200, verified.body);
+    const membership = await db.serviceMembership.findUniqueOrThrow({
+      where: { userId: "104286" },
+    });
+    assert.ok(membership.expiresAt > new Date());
+    const raw = JSON.stringify({
+      event: "charge.success",
+      data: { reference: id, status, amount, currency: "NGN", domain: "test" },
+    });
+    const webhook = await app.inject({
+      method: "POST",
+      url: "/api/payments/paystack/webhook",
+      headers: {
+        "content-type": "application/json",
+        "x-paystack-signature": createHmac(
+          "sha512",
+          config.PAYSTACK_SECRET_KEY!,
+        )
+          .update(raw)
+          .digest("hex"),
+      },
+      payload: raw,
+    });
+    assert.equal(webhook.statusCode, 200, webhook.body);
+    assert.equal(
+      (
+        await db.serviceMembership.findUniqueOrThrow({
+          where: { userId: "104286" },
+        })
+      ).expiresAt.toISOString(),
+      membership.expiresAt.toISOString(),
+    );
+    const product = await db.product.create({
+      data: {
+        manufacturerId: "104288",
+        name: "Subscription fixture",
+        category: "Food",
+        description: "Test only",
+        unit: "pack",
+        regulatory: "TEST",
+        ingredients: [
+          { name: "Whey", quantity: "10%" },
+          { name: "Groundnut", quantity: "20%" },
+        ],
+        allergens: "Milk, peanut",
+        batches: {
+          create: {
+            number: "SUB-FIXTURE-BATCH",
+            quantity: 1,
+            manufactured: new Date("2026-01-01"),
+            expires: new Date("2030-01-01"),
+            approvalStatus: "approved",
+            paidAt: new Date(),
+            codes: { create: { value: check.code, type: "qr" } },
+          },
+        },
+      },
+    });
+    const result = await send("/api/services/check", check);
+    assert.equal(result.statusCode, 200, result.body);
+    assert.deepEqual(result.json().matches, ["milk", "peanuts"]);
+    assert.equal(
+      (await send("/api/services/check", { ...check, code: "UNKNOWN" }))
+        .statusCode,
+      404,
+    );
+    const renewal = await send("/api/services/checkout", {
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(renewal.statusCode, 200, renewal.body);
+    assert.equal(
+      (await send(`/api/services/orders/${renewal.json().id}/verify`, {}))
+        .statusCode,
+      200,
+    );
+    const extended = await db.serviceMembership.findUniqueOrThrow({
+      where: { userId: "104286" },
+    });
+    assert.ok(extended.expiresAt > membership.expiresAt);
+    const retailerOrder = await send(
+      "/api/services/checkout",
+      { idempotencyKey: randomUUID() },
+      "retailer",
+    );
+    assert.equal(retailerOrder.statusCode, 200, retailerOrder.body);
+    assert.equal(
+      (
+        await send(
+          `/api/services/orders/${retailerOrder.json().id}/verify`,
+          {},
+          "retailer",
+        )
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (await send("/api/services/check", check, "retailer")).statusCode,
+      200,
+    );
+    await db.serviceMembership.update({
+      where: { userId: "104286" },
+      data: { expiresAt: new Date(0) },
+    });
+    assert.equal((await send("/api/services/check", check)).statusCode, 403);
+    assert.ok(product.id);
+  } finally {
+    fetchMock.mock.restore();
+    Object.assign(config, original);
   }
 });

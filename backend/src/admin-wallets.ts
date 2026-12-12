@@ -20,13 +20,17 @@ const filters = z.object({
   status: z.enum(["active", "suspended"]).optional(),
   balance: z.enum(["funded", "empty"]).optional(),
 });
-function where(query: z.infer<typeof filters>) {
+async function where(query: z.infer<typeof filters>) {
+  const agencies = await db.certifyingBody.findMany({ select: { code: true } });
   return {
     ...(query.role ? { role: query.role } : {}),
     ...(query.status ? { status: query.status } : {}),
     AND: [
       {
-        OR: [{ role: { not: "monitor" as const } }, { organization: "NAFDAC" }],
+        OR: [
+          { role: { not: "monitor" as const } },
+          { organization: { in: agencies.map((body) => body.code) } },
+        ],
       },
       ...(query.search
         ? [
@@ -71,6 +75,7 @@ const accountSelect = {
   email: true,
   role: true,
   status: true,
+  organization: true,
   wallet: { select: { balanceKobo: true } },
 } as const;
 
@@ -80,7 +85,7 @@ export async function adminWalletRoutes(app: FastifyInstance) {
     const query = filters
       .extend({ cursor: publicId.optional() })
       .parse(req.query);
-    const match = where(query);
+    const match = await where(query);
     const [items, total] = await db.$transaction(
       [
         db.user.findMany({
@@ -106,7 +111,7 @@ export async function adminWalletRoutes(app: FastifyInstance) {
     { preHandler: authenticate },
     async (req) => {
       allow(req, ["admin"]);
-      const match = where(filters.parse(req.query));
+      const match = await where(filters.parse(req.query));
       const [accounts, funded, totals] = await db.$transaction(
         [
           db.user.count({ where: match }),
@@ -152,7 +157,7 @@ export async function adminWalletRoutes(app: FastifyInstance) {
         })
         .parse(req.query);
       const account = await db.user.findFirst({
-        where: { id: userId, ...where({ search: "" }) },
+        where: { id: userId, ...(await where({ search: "" })) },
         select: accountSelect,
       });
       requireValue(account, "User account not found.", 404);

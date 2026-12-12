@@ -481,7 +481,7 @@ export function Messages({ context }: { context?: MessageContext }) {
         {!manufacturers.busy && !manufacturers.items.length && (
           <Text style={S.text}>
             No approved manufacturers match this search. A company becomes
-            available after NAFDAC approval.
+            available after certifying body approval.
           </Text>
         )}
         <MobileListFooter
@@ -577,7 +577,7 @@ export function Alerts() {
         <Empty
           icon="notifications-outline"
           title="All quiet for now"
-          body="Wallet updates and important news will appear here."
+          body="Report updates, manufacturer replies and important news will appear here."
         />
       )}
       {records.items.map((n) => (

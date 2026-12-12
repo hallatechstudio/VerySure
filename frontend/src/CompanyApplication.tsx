@@ -57,7 +57,7 @@ export function CompanyApplication() {
       />
       <Text style={S.h3}>Supporting documents</Text>
       <Text style={S.small}>
-        Upload clear pictures of registration and supporting documents. NAFDAC
+        Upload clear pictures of registration and supporting documents. the certifying body
         can open them during review. Image files only.
       </Text>
       {approved ? (
@@ -79,8 +79,8 @@ export function CompanyApplication() {
         <Button
           title={
             profile.status === "rejected"
-              ? "Correct & resubmit to NAFDAC"
-              : "Save & submit to NAFDAC"
+              ? "Correct & resubmit to the certifying body"
+              : "Save & submit to the certifying body"
           }
           busy={busy}
           disabled={uploading}
@@ -94,7 +94,7 @@ export function CompanyApplication() {
                 documentPhotoIds: pictures.map((item) => item.id),
               });
               setFeedback(
-                "Application submitted to NAFDAC. Product access unlocks after approval.",
+                "Application submitted to the certifying body. Product access unlocks after approval.",
               );
             } catch (e) {
               setFeedback((e as Error).message);

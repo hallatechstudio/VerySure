@@ -66,9 +66,9 @@ export function BatchReview({
   return (
     <View style={S.card}>
       <Text style={S.small}>
-        NAFDAC approval is independent of payment. Manufacturers activate new
-        approved batches with a separate wallet payment; NAFDAC officers are not
-        charged.
+        certifying body approval is independent of payment. Manufacturers
+        activate new approved batches with a separate wallet payment; certifying
+        body officers are not charged.
       </Text>
       <View style={S.between}>
         <Text style={[S.h3, { flex: 1 }]}>{batch.number}</Text>

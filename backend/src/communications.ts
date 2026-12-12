@@ -29,13 +29,20 @@ const audience = z
         message: "Choose everyone or specific categories.",
       });
   });
-function recipients(allUsers: boolean, roles: z.infer<typeof role>[]) {
+async function recipients(allUsers: boolean, roles: z.infer<typeof role>[]) {
+  const agencies = await db.certifyingBody.findMany({
+    where: { active: true },
+    select: { code: true },
+  });
   return {
     status: "active" as const,
     ...(allUsers ? {} : { role: { in: roles } }),
     OR: [
       { role: { not: "monitor" as const } },
-      { role: "monitor" as const, organization: "NAFDAC" },
+      {
+        role: "monitor" as const,
+        organization: { in: agencies.map((body) => body.code) },
+      },
     ],
   };
 }
@@ -68,7 +75,7 @@ export async function communicationRoutes(app: FastifyInstance) {
       const input = audience.parse(req.body);
       const groups = await db.user.groupBy({
         by: ["role"],
-        where: recipients(input.allUsers, input.roles),
+        where: await recipients(input.allUsers, input.roles),
         _count: true,
       });
       return {
@@ -117,7 +124,7 @@ export async function communicationRoutes(app: FastifyInstance) {
             };
           }
           const users = await tx.user.findMany({
-            where: recipients(input.allUsers, roles),
+            where: await recipients(input.allUsers, roles),
             select: { id: true },
           });
           requireValue(

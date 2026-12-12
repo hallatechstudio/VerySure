@@ -52,7 +52,9 @@ export function PartnerDashboard() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const company = state.manufacturers.find((item) => item.id === user!.id);
-  const role = maker ? "Manufacturer" : "NAFDAC officer";
+  const role = maker
+    ? "Manufacturer"
+    : `${user!.organization || "Certifying body"} officer`;
   const unread =
     stats?.unreadNotifications ??
     state.notifications.filter((item) => !item.read).length;
@@ -88,7 +90,9 @@ export function PartnerDashboard() {
         </div>
         <div className="ad-workspace-label">
           <span className="ad-workspace-dot" />
-          {maker ? "Product operations" : "NAFDAC review workspace"}
+          {maker
+            ? "Product operations"
+            : `${user!.organization || "Certifying body"} review workspace`}
         </div>
         <nav aria-label={`${role} navigation`}>
           <div className="ad-nav-group">
@@ -167,7 +171,11 @@ export function PartnerDashboard() {
             >
               <Icon name="menu-outline" />
             </button>
-            <span>{maker ? company?.name || "Your company" : "NAFDAC"}</span>
+            <span>
+              {maker
+                ? company?.name || "Your company"
+                : user!.organization || "Certifying body"}
+            </span>
             <i>/</i>
             <strong>{page}</strong>
           </div>
@@ -248,7 +256,7 @@ export function PartnerDashboard() {
                   <>
                     <PageHeading
                       title="Company registration"
-                      description="Company information, supporting documents and NAFDAC's review decision."
+                      description="Company information, supporting documents and the certifying body’s review decision."
                     />
                     <div className="pw-editor">
                       <CompanyApplication />
@@ -318,13 +326,13 @@ function Overview({
         [
           "Pending batches",
           "pendingBatches",
-          "Awaiting NAFDAC's decision",
+          "Awaiting the certifying body’s decision",
           "QR batches",
         ],
         [
           "Approved batches",
           "approvedBatches",
-          "Approved by NAFDAC",
+          "Approved by the certifying body",
           "QR batches",
         ],
         [
@@ -405,9 +413,9 @@ function Overview({
           <p>
             {maker
               ? company?.status === "approved"
-                ? "Register a product, generate or upload QR images, then submit the complete batch to NAFDAC. Track each decision in one place."
+                ? "Register a product, generate or upload QR images, then submit the complete batch to the certifying body. Track each decision in one place."
                 : company?.reason ||
-                  "Check your registration information and supporting documents. Product and batch creation open after NAFDAC approves your company."
+                  "Check your registration information and supporting documents. Product and batch creation open after the certifying body approves your company."
               : "Inspect company documents, product details and QR values before making a decision. Rejection reasons are shared with the manufacturer."}
           </p>
           <div className="ad-actions">
@@ -534,7 +542,7 @@ function Overview({
             ? [
                 [
                   "Company approval",
-                  "NAFDAC reviews registration and supporting information.",
+                  "the certifying body reviews registration and supporting information.",
                 ],
                 [
                   "Products & QR batches",
@@ -542,7 +550,7 @@ function Overview({
                 ],
                 [
                   "Batch decision",
-                  "NAFDAC approves or rejects every code in the batch.",
+                  "the certifying body approves or rejects every code in the batch.",
                 ],
                 [
                   "Customer verification",

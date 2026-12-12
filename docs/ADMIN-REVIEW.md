@@ -22,7 +22,7 @@ The reset script is `backend/scripts/reset-local-admin.ts`; it refuses hosted da
 - **Analytics:** database totals, selectable periods, UTC daily activity, verdict/review tables, empty states and CSV export. No financial provider logic changed.
 - **Audit history:** searchable paginated records, readable action names, record details and export of the current page.
 - **Adverts:** optional picture upload/replace/remove with preview; create/publish, preview, edit and hide/publish confirmation. Changes are audited and visibility is reflected in app state.
-- **Wallet:** searchable, paginated account directory for all six roles, including suspended accounts and zero balances. Filter by role, account status and funded/zero balance. Summary cards total the full filtered results, not just the current page. Open a wallet for its current balance and paginated, type-filtered ledger (date, description, reference and signed amount). Credit wallet uses the existing recipient lookup, validation and separate confirmation; credits refresh the directory and totals. Idempotency, notifications and audit handling remain intact; no external account is charged. No new schema migration is needed for wallet viewing.
+- **Wallet:** searchable, paginated account directory for all six roles, including suspended accounts and zero balances. Filter by role, account status and funded/zero balance. Summary cards total the full filtered results, not just the current page. Open a wallet for its current balance and paginated, type-filtered ledger (date, description, reference and signed amount). The Wallet page is now for viewing only; its credit controls and unused credit form have been removed. Existing ledger entries remain visible. No new schema migration is needed for wallet viewing.
 - **Profile:** contact editing with immutable role/email and audited profile saves. Admin has no header notification bell. Operations → Notifications now provides category/everyone sending, sent history and an own-inbox tab; see ADMIN-COMMUNICATIONS.md.
 
 The Admin now has its own responsive navigation, header, tables, dialogs and forms. Legacy Admin components were removed from the partner dashboard path. The public website and other role workspaces remain separate.
@@ -47,3 +47,11 @@ Local demo OTP is still configured for testing. SMS, Moniepoint integration and 
 - The retained local Admin login was verified through request injection; overview and operational lists returned the expected one-account/zero-data results.
 - No browser, emulator or application server was launched for visual review. Browser/device acceptance testing remains for the user.
 - Existing user-started services were left alone. No hosted database was reset.
+
+## Certifying bodies update — 2 December 2026
+
+The NAFDAC team tab is now **Certifying bodies**. Admin can view NAFDAC and SON, add other bodies, edit names/status, and manage each body’s officer accounts. Body-scoped reviews, reports, documents and analytics are covered in CERTIFYING-BODIES.md. The new local SON account requires a password change on first login; other accounts were preserved. All 33 automated tests passed, with frontend/backend type checks and builds verified.
+
+## Super Admin and email invitations — 2 December 2026
+
+The original owner is now Super Admin. Administrators → Invite administrator sends a branded, single-use 48-hour email invitation. Certifying bodies → Manage officers → Invite officer uses the same process for NAFDAC, SON and other active bodies. Invitees choose their own passwords; no password is emailed. Invitations supports history, resend and revoke, with failed delivery visible for recovery. Ordinary Admins cannot grant/manage Admin ownership or suspend Super Admin. Existing owner credentials are unchanged. See ADMIN-INVITATIONS.md for configuration and deployment limits.

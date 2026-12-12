@@ -5,6 +5,20 @@ import { api } from "./api";
 import { useStore } from "./store";
 import { Badge, Button, C, Empty, Field, Icon, S } from "./theme";
 export function Wallet() {
+  const { user } = useStore();
+  if (user?.role !== "manufacturer")
+    return (
+      <View style={S.card}>
+        <Text style={S.h3}>Manufacturer funding</Text>
+        <Text style={S.text}>
+          Company wallets are available to manufacturers. Standard QR
+          verification and regulatory review are free.
+        </Text>
+      </View>
+    );
+  return <ManufacturerWallet />;
+}
+function ManufacturerWallet() {
   const {
     state,
     user,
@@ -112,11 +126,10 @@ export function Wallet() {
     <View style={{ gap: 22 }}>
       <View>
         <Text style={S.eyebrow}>YOUR VERYSURE BALANCE</Text>
-        <Text style={[S.h1, { marginTop: 8 }]}>Your wallet.</Text>
+        <Text style={[S.h1, { marginTop: 8 }]}>Company wallet.</Text>
         <Text style={S.text}>
-          {user!.role === "manufacturer"
-            ? "Use your wallet to activate NAFDAC-approved QR batches. Scanning is free for consumers, retailers and wholesalers."
-            : "QR verification is always free. Your wallet is available for future paid services; no scan payment is required."}
+          Use your company wallet to activate approved QR batches. Standard
+          scanning and regulatory review remain free.
         </Text>
       </View>
       {paymentTestMode && (

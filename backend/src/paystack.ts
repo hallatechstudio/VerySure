@@ -33,7 +33,7 @@ async function paystackRequest(path: string, body?: unknown): Promise<unknown> {
   } catch {
     throw new ApiError(
       502,
-      "Paystack is temporarily unavailable. Your wallet has not been credited. Try checking the payment again.",
+      "Paystack is temporarily unavailable. No payment has been confirmed. Try checking the payment again.",
     );
   }
 }
@@ -42,6 +42,7 @@ export async function initializePaystack(payment: {
   id: string;
   amountKobo: number;
   email: string;
+  callbackUrl?: string;
 }) {
   const result = z
     .object({ authorization_url: z.url(), reference: z.string() })
@@ -51,7 +52,9 @@ export async function initializePaystack(payment: {
         amount: String(payment.amountKobo),
         reference: payment.id,
         currency: "NGN",
-        callback_url: `${config.PUBLIC_API_URL}/api/payments/paystack/callback`,
+        callback_url:
+          payment.callbackUrl ||
+          `${config.PUBLIC_API_URL}/api/payments/paystack/callback`,
       }),
     );
   requireValue(result.success, "Paystack returned an invalid checkout.", 502);

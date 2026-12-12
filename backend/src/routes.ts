@@ -25,18 +25,13 @@ import {
   publicId,
   text,
 } from "./validation.js";
-import {
-  credit,
-  lockWallets,
-  sendMoney,
-  settlePayment,
-  verifyProduct,
-} from "./wallet.js";
+import { credit, lockWallets, settlePayment, verifyProduct } from "./wallet.js";
 import { initiateCheckout } from "./providers.js";
 import { verificationDto, publicUserSelect, photoUrl } from "./state.js";
 import { issueNumber } from "./identifiers.js";
 import { ownPhotos, productInput, productDto } from "./workspace.js";
 import { commandId } from "./commands.js";
+import { activeAgency, agencyCode } from "./certifying-bodies.js";
 const decodeQr = jsQrModule as unknown as (
   data: Uint8ClampedArray,
   width: number,
@@ -65,6 +60,11 @@ async function updateReportStatus(req: FastifyRequest) {
     const report = await tx.report.findUnique({ where: { id: reportId } });
     requireValue(report, "Report not found.", 404);
     requireValue(
+      req.actor.role === "admin" || report.agency === req.actor.organization,
+      "Report not found.",
+      404,
+    );
+    requireValue(
       !input.expectedStatus || report.status === input.expectedStatus,
       "This report was updated by another reviewer. Refresh before saving.",
       409,
@@ -77,11 +77,11 @@ async function updateReportStatus(req: FastifyRequest) {
             status: "active",
             OR: [
               { role: "admin" },
-              { role: "monitor", organization: "NAFDAC" },
+              { role: "monitor", organization: report.agency },
             ],
           },
         }),
-        "Assign an active NAFDAC officer or administrator.",
+        "Assign an active officer from this report's certifying body or an administrator.",
       );
     if (
       report.status === input.status &&
@@ -142,8 +142,8 @@ async function approved(req: FastifyRequest) {
   allow(req, ["manufacturer"]);
   const m = await db.manufacturer.findUnique({ where: { id: req.actor.id } });
   requireValue(
-    m?.status === "approved" && m.agency === "NAFDAC",
-    "Your manufacturer account must be approved by NAFDAC first.",
+    m?.status === "approved" && (await activeAgency(m.agency)),
+    "Your manufacturer account must be approved by its active certifying body first.",
     403,
   );
   return m;
@@ -169,7 +169,7 @@ export async function routes(app: FastifyInstance) {
       });
       requireValue(
         company.name === input.company,
-        "Use the company application to change company information for NAFDAC review.",
+        "Use the company application to change company information for certifying-body review.",
         409,
       );
     }
@@ -229,43 +229,21 @@ export async function routes(app: FastifyInstance) {
           : undefined,
     };
   });
-  app.get(
-    "/api/wallet/recipient/:id",
-    {
+  for (const [method, url] of [
+    ["GET", "/api/wallet/recipient/:id"],
+    ["POST", "/api/wallet/transfer"],
+  ] as const) {
+    app.route({
+      method,
+      url,
       preHandler: authenticate,
-      config: { rateLimit: { max: 20, timeWindow: "1 minute" } },
-    },
-    async (req) => {
-      const input = z.object({ id: publicId }).parse(req.params);
-      const user = await db.user.findFirst({
-        where: { id: input.id, status: "active" },
-        select: { id: true, name: true },
-      });
-      requireValue(user, "No active user has that Verysure ID.", 404);
-      return user;
-    },
-  );
-  app.post(
-    "/api/wallet/transfer",
-    { preHandler: authenticate },
-    async (req) => {
-      const input = z
-        .object({
-          recipientId: publicId,
-          amountKobo: amount,
-          idempotencyKey: key,
-        })
-        .strict()
-        .parse(req.body);
-      return sendMoney(
-        req.actor.id,
-        input.recipientId,
-        input.amountKobo,
-        input.idempotencyKey,
-      );
-    },
-  );
+      handler: async () => {
+        throw new ApiError(410, "Wallet transfers are no longer available.");
+      },
+    });
+  }
   app.post("/api/payments", { preHandler: authenticate }, async (req) => {
+    allow(req, ["manufacturer"]);
     const input = z
       .object({
         amountKobo: amount.min(10000),
@@ -565,12 +543,24 @@ export async function routes(app: FastifyInstance) {
           return { ...existing, assignedToId: undefined };
         }
       }
+      const knownCode = await tx.productCode.findFirst({
+        where: {
+          OR: [
+            { value: input.code },
+            ...(/^VS-[A-Z0-9-]+$/i.test(input.code)
+              ? [{ value: input.code.toUpperCase() }]
+              : []),
+          ],
+        },
+        select: { batch: { select: { agency: true } } },
+      });
       const report = await tx.report.create({
         data: {
           ...(reportId ? { id: reportId } : {}),
           userId: req.actor.id,
           product: input.product,
           code: input.code,
+          agency: knownCode?.batch.agency ?? "NAFDAC",
           description: input.description,
           photoId: input.photoId,
           latitude: req.actor.locationEnabled
@@ -583,7 +573,10 @@ export async function routes(app: FastifyInstance) {
       });
       const reviewers = await tx.user.findMany({
         where: {
-          role: { in: ["monitor", "admin"] },
+          OR: [
+            { role: "admin" },
+            { role: "monitor", organization: report.agency },
+          ],
           status: "active",
           id: { not: req.actor.id },
         },
@@ -976,7 +969,7 @@ export async function routes(app: FastifyInstance) {
           return { alreadyPaid: true, chargedKobo: 0 };
         requireValue(
           batch.approvalStatus === "approved",
-          "NAFDAC must approve this batch before you pay.",
+          "Your certifying body must approve this batch before you pay.",
           409,
         );
         requireValue(
@@ -1277,6 +1270,25 @@ export async function routes(app: FastifyInstance) {
         "You cannot suspend your own account.",
       );
       return db.$transaction(async (tx) => {
+        const target = await tx.user.findUnique({
+          where: { id: params(req).id },
+        });
+        requireValue(target, "Account not found.", 404);
+        if (target.role === "admin") {
+          const owner = await tx.user.findUnique({
+            where: { id: req.actor.id },
+          });
+          requireValue(
+            owner?.isSuperAdmin && owner.status === "active",
+            "Only Super Admin can manage administrators.",
+            403,
+          );
+          requireValue(
+            !target.isSuperAdmin,
+            "Super Admin accounts cannot be suspended here.",
+            403,
+          );
+        }
         await tx.user.update({ where: { id: params(req).id }, data: input });
         if (input.status === "suspended")
           await tx.session.deleteMany({ where: { userId: params(req).id } });
@@ -1342,7 +1354,7 @@ export async function routes(app: FastifyInstance) {
           const reviewers = await tx.user.findMany({
             where: {
               role: "monitor",
-              organization: "NAFDAC",
+              organization: current.agency,
               status: "active",
             },
             select: { id: true },
@@ -1352,7 +1364,7 @@ export async function routes(app: FastifyInstance) {
               data: reviewers.map((officer) => ({
                 userId: officer.id,
                 title: "Company returned for review",
-                body: `${current.name} is awaiting another NAFDAC review.`,
+                body: `${current.name} is awaiting another ${current.agency} review.`,
               })),
             });
         }
@@ -1509,11 +1521,15 @@ export async function routes(app: FastifyInstance) {
             .transform((value) => value.replace(/[\s-]/g, "")),
           password: z.string().min(12).max(128),
           address: text(500),
-          organization: z.literal("NAFDAC").default("NAFDAC"),
+          organization: agencyCode.default("NAFDAC"),
         })
         .strict()
         .parse(req.body);
       const { password, ...fields } = input;
+      requireValue(
+        await activeAgency(fields.organization),
+        "Choose an active certifying body.",
+      );
       return db.$transaction(async (tx) => {
         let accountId = fields.id;
         for (let attempt = 0; !accountId && attempt < 30; attempt++) {

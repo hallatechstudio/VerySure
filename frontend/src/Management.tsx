@@ -736,7 +736,7 @@ export function MonitorTools({
   const [gps, setGps] = useState(false);
   const qrBatches = state.batches.filter(
     (batch) =>
-      batch.agency === "NAFDAC" &&
+      batch.agency === user?.organization &&
       (batch.qrCount ?? 0) > 0 &&
       (!pendingOnly || batch.approvalStatus === "pending"),
   );
@@ -753,7 +753,7 @@ export function MonitorTools({
           <Text style={S.eyebrow}>
             {user!.organization || "REGULATOR"} · REGULATORY WORKSPACE
           </Text>
-          <Text style={S.h1}>NAFDAC review.</Text>
+          <Text style={S.h1}>Certifying-body review.</Text>
           <Tabs
             items={[
               "Applications",
@@ -975,7 +975,7 @@ export function MonitorTools({
               body={
                 pendingOnly
                   ? "You are up to date. Newly submitted QR batches will appear here."
-                  : "Manufacturer submissions for NAFDAC will appear here."
+                  : "Manufacturer submissions for your certifying body will appear here."
               }
             />
           )}

@@ -193,3 +193,32 @@ The redesigned Admin workspace also uses `GET /api/admin/overview` (database cou
 - `GET /api/admin/wallets/summary` accepts the same filters (without cursor) and returns matching accounts, funded/empty counts and total balance in kobo across all pages. These are stored wallet balances, not revenue or pending deposits. Queries use a repeatable-read transaction for consistent aggregates.
 - `GET /api/admin/wallets/:userId/transactions?type=&cursor=`: Admin only; returns safe account information and 50 ledger rows/page, total and next cursor. Optional type: topup, charge, transfer_in, transfer_out, admin_credit. Amounts retain their signed kobo values. Other users cannot access these administrative URLs; their existing own-wallet endpoints are unchanged.
 - The existing `POST /api/admin/credits` remains the authorised credit action. The redesigned Wallet page retains confirmation, idempotent handling, recipient notification and audit records. No additional migration or payment integration change is required.
+
+## Certifying bodies — 2 December 2026 (supersedes NAFDAC-only restrictions)
+
+- `GET /api/certifying-bodies`: public active body codes and names, for manufacturer registration.
+- `GET /api/admin/certifying-bodies`: Admin body registry with officer/manufacturer counts.
+- `POST /api/admin/certifying-bodies`: Admin creates `{code,name}`. Codes are uppercase letters/digits/hyphens, 2–30 characters, starting with a letter. Duplicate codes return 409.
+- `PATCH /api/admin/certifying-bodies/:code`: Admin updates `{name,active}`; deactivation revokes that body's officer sessions. Codes are immutable.
+- `POST /api/admin/monitor-users` now accepts an active registered body's code in `organization`; NAFDAC remains the compatibility default. Public manufacturer `agency` accepts active registered bodies. Both public OTP request and completion validate body availability.
+- `/api/admin/users` supports `organization` filtering. Monitor manufacturer/product/batch/scan/report lists, analytics, document renewal, case history and review writes are scoped to `actor.organization`. Admin remains global. Matching known QR reports inherit batch agency; unknown-code reports default to NAFDAC for triage.
+- Migration `20261202000000_certifying_bodies` is required. See CERTIFYING-BODIES.md for the complete workflow. Admin Wallet now provides viewing only; its credit controls and unused credit-form component have been removed. The existing internal credit endpoint remains unchanged.
+
+## Super Admin and invitations — 2 December 2026
+
+- User DTOs include `isSuperAdmin`. Only the owner can manage other Admins; existing operational Admin endpoints remain available to ordinary Admins, except that account-status changes targeting an Admin require Super Admin and cannot suspend an owner.
+- `GET /api/admin/invitations?role=&organization=&cursor=`: 50/page, total/nextCursor and delivery/lifecycle status. Ordinary Admins see officer invitations only. No raw token or hash is exposed.
+- `POST /api/admin/invitations`: `{name,email,role:admin|monitor,organization?}`. Admin role requires Super Admin. Officer role requires an active body. Existing user/invitation emails return 409. Email failure leaves a failed invitation with no usable token and no created user.
+- `POST /api/admin/invitations/:id/resend` and `/revoke`: authorised Admin; resends rotate tokens, revocations invalidate them. Admin invitations remain owner-only. Accepted invitations cannot be resent/revoked.
+- `POST /api/auth/invitations/inspect`: public `{token}` returns fixed name/email/access/expiry for a usable invitation. `POST /api/auth/invitations/accept` adds phone, address, password and confirmPassword (12+ characters); creates a non-owner account once, clears any existing browser session cookie and returns its login path. Invalid/expired/revoked/used links return 410.
+- `EMAIL_PROVIDER` and `WEB_APP_URL` configure delivery and links independently of demo OTPs. Migration `20261202010000_admin_invitations` is required; see ADMIN-INVITATIONS.md.
+
+## Wallet visibility and customer extras — 8 December 2026
+
+- Manufacturer is the only role with a company-wallet interface. Admin's wallet interface is filtered to Manufacturer oversight; other roles have no wallet screens. Historical account/ledger records are retained.
+- New wallet top-ups via `POST /api/payments` require Manufacturer (other roles receive 403). Legacy wallet-transfer and recipient-lookup routes return 410; financial reconciliation for existing payments remains intact.
+- `GET /api/services/catalog` requires Consumer or Retailer and returns the NGN 5,000 monthly plan, payment mode, membership expiry, most recent pending checkout and free-scanning status. Ingredient/allergen declaration checks are implemented; automatic label-image comparison remains unavailable and is excluded from checkout.
+- `POST /api/services/checkout` accepts an 8–120 character `idempotencyKey`, initializes a server-priced Paystack checkout and persists a separate subscription order. Test-key mode is explicitly disclosed. No manufacturer wallet is credited.
+- `POST /api/services/orders/:id/verify` verifies an owned payment. The Paystack callback and signed webhook also reconcile it. Exact amount/currency/domain checks and transaction locks prevent duplicate subscription grants. Each successful payment grants one calendar month, extending an unexpired membership; renewal is manual.
+- `POST /api/services/check` accepts `{ code, concerns: string[] }`. Only subscribed Consumer/Retailer accounts can check active, approved manufacturer product records. Results include declarations, matching concerns and limitations; no match is not a safety guarantee. See [wallet and service testing notes](WALLETS-AND-PAID-SERVICES.md) for fictional local QR fixtures.
+- Apply migration `20261208010000_customer_services` for subscription orders and memberships. See WALLETS-AND-PAID-SERVICES.md.

@@ -46,6 +46,7 @@ export async function seedDatabase() {
         phone: process.env.SEED_ADMIN_PHONE || "08099001006",
         passwordHash: await hashPassword(password),
         role: "admin",
+        isSuperAdmin: true,
         address: "Verysure administration",
         wallet: { create: {} },
       },

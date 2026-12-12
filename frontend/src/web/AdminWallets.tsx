@@ -18,6 +18,7 @@ type Account = {
   name: string;
   email: string;
   role: Role;
+  organization?: string;
   status: string;
   wallet: { balanceKobo: number } | null;
 };
@@ -48,14 +49,13 @@ const transactionNames: Record<string, string> = {
 export function AdminWallets() {
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
-  const [role, setRole] = useState("");
   const [status, setStatus] = useState("");
   const [balance, setBalance] = useState("");
   const [summary, setSummary] = useState<Summary>();
   const [summaryError, setSummaryError] = useState("");
   const [selected, setSelected] = useState<Account>();
   const [version, setVersion] = useState(0);
-  const filters = { search: query, role, status, balance };
+  const filters = { search: query, role: "manufacturer", status, balance };
   const list = useAdminList<Account>("/api/admin/wallets", filters);
   const serialized = JSON.stringify(filters);
   useEffect(() => {
@@ -96,8 +96,8 @@ export function AdminWallets() {
   return (
     <>
       <PageHeading
-        title="Wallet"
-        description="View every user’s balance and wallet activity across the platform."
+        title="Manufacturer wallets"
+        description="Oversee company balances and transactions. Consumer scanning and regulatory review remain free."
         action={
           <button className="ad-button" disabled={list.busy} onClick={refresh}>
             <Icon name="refresh-outline" size={16} color={C.ink} /> Refresh
@@ -114,7 +114,7 @@ export function AdminWallets() {
             detail: "Current balances, not payment revenue",
           },
           {
-            title: "User accounts",
+            title: "Manufacturer accounts",
             value: summary?.accounts.toLocaleString() ?? "—",
             icon: "people-outline",
             detail: "Across the selected filters",
@@ -147,7 +147,7 @@ export function AdminWallets() {
       <div className="ad-panel">
         <div className="ad-panel-heading">
           <div>
-            <h2>User wallets</h2>
+            <h2>Company wallets</h2>
             <p className="ad-muted">
               Search by name, email or Verysure ID. Open a wallet to inspect its
               ledger.
@@ -163,18 +163,6 @@ export function AdminWallets() {
           }}
           busy={list.busy}
         >
-          <select
-            aria-label="Filter wallets by role"
-            value={role}
-            onChange={(e) => setRole(e.target.value)}
-          >
-            <option value="">All roles</option>
-            {roles.map((item) => (
-              <option key={item.value} value={item.value}>
-                {item.title}
-              </option>
-            ))}
-          </select>
           <select
             aria-label="Filter account status"
             value={status}
@@ -214,7 +202,11 @@ export function AdminWallets() {
                     <small>{account.email}</small>
                   </td>
                   <td className="ad-code">{account.id}</td>
-                  <td>{roleName(account.role)}</td>
+                  <td>
+                    {account.role === "monitor"
+                      ? account.organization || "Certifying body"
+                      : roleName(account.role)}
+                  </td>
                   <td>
                     <Status value={account.status} />
                   </td>
@@ -286,7 +278,7 @@ function WalletDetails({
       </button>
       <PageHeading
         title={`${current.name}’s wallet`}
-        description={`${roleName(current.role)} · Verysure ID ${current.id}`}
+        description={`${current.role === "monitor" ? current.organization || "Certifying body" : roleName(current.role)} · Verysure ID ${current.id}`}
         action={
           <div className="ad-actions">
             <button
@@ -320,7 +312,12 @@ function WalletDetails({
             rows={[
               ["Account holder", current.name],
               ["Email", current.email],
-              ["Role", roleName(current.role)],
+              [
+                "Role",
+                current.role === "monitor"
+                  ? current.organization || "Certifying body"
+                  : roleName(current.role),
+              ],
               ["Account status", <Status value={current.status} />],
             ]}
           />

@@ -17,6 +17,7 @@ export const publicUserSelect = {
   organization: true,
   locationEnabled: true,
   mustChangePassword: true,
+  isSuperAdmin: true,
 } as const;
 export function verificationDto(v: {
   createdAt: Date;
@@ -78,7 +79,10 @@ export async function stateRoutes(app: FastifyInstance) {
       where: oversight
         ? admin
           ? {}
-          : { verdict: { in: ["FAKE", "UNKNOWN"] } }
+          : {
+              product: { manufacturer: { agency: actor.organization || "" } },
+              verdict: { in: ["FAKE", "UNKNOWN"] },
+            }
         : { userId: actor.id },
       ...recent,
     });
@@ -87,7 +91,9 @@ export async function stateRoutes(app: FastifyInstance) {
       .filter((v): v is string => !!v);
     const products = await db.product.findMany({
       where: oversight
-        ? {}
+        ? monitor
+          ? { manufacturer: { agency: actor.organization || "" } }
+          : {}
         : {
             OR: [
               { id: { in: productIds } },
@@ -125,7 +131,10 @@ export async function stateRoutes(app: FastifyInstance) {
                 OR: [
                   { id: actor.id },
                   { id: { in: verifications.map((v) => v.userId) } },
-                  { role: "manufacturer" },
+                  {
+                    role: "manufacturer",
+                    manufacturer: { agency: actor.organization || "" },
+                  },
                 ],
               }
             : { id: actor.id },
@@ -156,7 +165,11 @@ export async function stateRoutes(app: FastifyInstance) {
       db.wallet.findUniqueOrThrow({ where: { userId: actor.id } }),
       db.walletTransaction.findMany({ where: { userId: actor.id }, ...recent }),
       db.report.findMany({
-        where: oversight ? {} : { userId: actor.id },
+        where: oversight
+          ? monitor
+            ? { agency: actor.organization || "" }
+            : {}
+          : { userId: actor.id },
         ...recent,
       }),
       db.message.findMany({
@@ -169,7 +182,11 @@ export async function stateRoutes(app: FastifyInstance) {
       db.payment.findMany({ where: { userId: actor.id }, ...recent }),
       db.advert.findMany({ where: admin ? {} : { active: true }, ...recent }),
       db.issuedBatch.findMany({
-        where: oversight ? {} : { manufacturerId: actor.id },
+        where: oversight
+          ? monitor
+            ? { manufacturer: { agency: actor.organization || "" } }
+            : {}
+          : { manufacturerId: actor.id },
         ...recent,
       }),
     ]);

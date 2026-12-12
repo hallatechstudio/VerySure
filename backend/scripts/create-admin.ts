@@ -31,6 +31,7 @@ try {
       phone: input.ADMIN_PHONE,
       address: input.ADMIN_ADDRESS,
       role: "admin",
+      isSuperAdmin: !(await db.user.count({ where: { role: "admin" } })),
       wallet: { create: {} },
     },
   });

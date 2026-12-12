@@ -12,23 +12,23 @@ export function NafdacPending() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
   const applications = state.manufacturers.filter(
-    (item) => item.agency === "NAFDAC" && item.status === "pending",
+    (item) => item.agency === user?.organization && item.status === "pending",
   ).length;
   const batches = state.batches.filter(
     (item) =>
-      item.agency === "NAFDAC" &&
+      item.agency === user?.organization &&
       item.approvalStatus === "pending" &&
       (item.qrCount ?? 0) > 0,
   ).length;
-  if (user?.role !== "monitor" || user.organization !== "NAFDAC") return null;
+  if (user?.role !== "monitor") return null;
   return (
     <View style={{ gap: 24 }}>
       <View style={{ gap: 10 }}>
-        <Text style={S.eyebrow}>NAFDAC · PENDING REVIEWS</Text>
+        <Text style={S.eyebrow}>{user.organization} · PENDING REVIEWS</Text>
         <Text style={S.h1}>Ready for your decision.</Text>
         <Text style={S.text}>
-          Review company applications and QR batches awaiting NAFDAC approval.
-          Approved and rejected submissions leave this queue.
+          Review company applications and QR batches awaiting certifying-body
+          approval. Approved and rejected submissions leave this queue.
         </Text>
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16 }}>
@@ -72,7 +72,7 @@ export function NafdacPending() {
               <Text style={S.h1}>{item.count}</Text>
             </View>
             <Text style={S.h3}>{item.label}</Text>
-            <Text style={S.small}>Awaiting NAFDAC review</Text>
+            <Text style={S.small}>Awaiting certifying-body review</Text>
           </Pressable>
         ))}
       </View>
@@ -112,7 +112,7 @@ export function NafdacPending() {
         </Text>
         <Text style={S.text}>
           {queue === "Applications"
-            ? "Check the company name, CAC/RC number and product category. Approval unlocks product registration; QR batches still require a separate NAFDAC decision."
+            ? "Check the company name, CAC/RC number and product category. Approval unlocks product registration; QR batches still require a separate certifying-body decision."
             : "Inspect the product, batch dates and QR images before deciding. Pending batches cannot verify as genuine. Rejections require a reason and notify the manufacturer."}
         </Text>
       </View>

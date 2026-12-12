@@ -80,9 +80,14 @@ export async function workspaceRoutes(app: FastifyInstance) {
     // attached to a product record. Buyers cannot renew document links.
     const privateDocument =
       !own &&
-      !oversight &&
+      req.actor.role !== "admin" &&
       (await db.manufacturer.findFirst({
-        where: { documentPhotoIds: { has: id } },
+        where: {
+          documentPhotoIds: { has: id },
+          ...(req.actor.role === "monitor"
+            ? { agency: { not: req.actor.organization || "" } }
+            : {}),
+        },
         select: { id: true },
       }));
     const productAccess = own
@@ -92,7 +97,9 @@ export async function workspaceRoutes(app: FastifyInstance) {
           where: {
             referencePhotoIds: { has: id },
             ...(oversight
-              ? {}
+              ? req.actor.role === "monitor"
+                ? { manufacturer: { agency: req.actor.organization || "" } }
+                : {}
               : { verifications: { some: { userId: req.actor.id } } }),
           },
           select: { id: true },
@@ -103,7 +110,11 @@ export async function workspaceRoutes(app: FastifyInstance) {
         : await db.report.findFirst({
             where: {
               photoId: id,
-              ...(oversight ? {} : { userId: req.actor.id }),
+              ...(oversight
+                ? req.actor.role === "monitor"
+                  ? { agency: req.actor.organization || "" }
+                  : {}
+                : { userId: req.actor.id }),
             },
             select: { id: true },
           });
@@ -112,7 +123,12 @@ export async function workspaceRoutes(app: FastifyInstance) {
         ? true
         : oversight &&
           (await db.manufacturer.findFirst({
-            where: { documentPhotoIds: { has: id } },
+            where: {
+              documentPhotoIds: { has: id },
+              ...(req.actor.role === "monitor"
+                ? { agency: req.actor.organization || "" }
+                : {}),
+            },
             select: { id: true },
           }));
     const advertAccess =
@@ -222,7 +238,11 @@ export async function workspaceRoutes(app: FastifyInstance) {
           data: { company: input.name },
         });
         const officers = await tx.user.findMany({
-          where: { role: "monitor", organization: "NAFDAC", status: "active" },
+          where: {
+            role: "monitor",
+            organization: current.agency,
+            status: "active",
+          },
           select: { id: true },
         });
         if (officers.length)
@@ -253,7 +273,11 @@ export async function workspaceRoutes(app: FastifyInstance) {
       const report = await db.report.findUnique({ where: { id: reportId } });
       const oversight = ["admin", "monitor"].includes(req.actor.role);
       requireValue(
-        report && (oversight || report.userId === req.actor.id),
+        report &&
+          (req.actor.role === "admin" ||
+            (req.actor.role === "monitor" &&
+              report.agency === req.actor.organization) ||
+            report.userId === req.actor.id),
         "Report not found.",
         404,
       );
@@ -310,7 +334,12 @@ export async function workspaceRoutes(app: FastifyInstance) {
             status: "active",
             OR: [
               { role: "admin" },
-              { role: "monitor", organization: "NAFDAC" },
+              {
+                role: "monitor",
+                ...(req.actor.role === "monitor"
+                  ? { organization: req.actor.organization }
+                  : {}),
+              },
             ],
           },
           select: { id: true, name: true },
@@ -341,6 +370,7 @@ export async function workspaceRoutes(app: FastifyInstance) {
           ])
           .optional(),
         status: z.enum(["active", "suspended"]).optional(),
+        organization: z.string().max(30).optional(),
       })
       .parse(req.query);
     const where = {
@@ -348,11 +378,19 @@ export async function workspaceRoutes(app: FastifyInstance) {
         {
           OR: [
             { role: { not: "monitor" as const } },
-            { role: "monitor" as const, organization: "NAFDAC" },
+            {
+              role: "monitor" as const,
+              organization: {
+                in: (
+                  await db.certifyingBody.findMany({ select: { code: true } })
+                ).map((body) => body.code),
+              },
+            },
           ],
         },
       ],
       ...(query.role ? { role: query.role } : {}),
+      ...(query.organization ? { organization: query.organization } : {}),
       ...(query.status ? { status: query.status } : {}),
       ...(query.search
         ? {
@@ -375,6 +413,8 @@ export async function workspaceRoutes(app: FastifyInstance) {
           status: true,
           createdAt: true,
           mustChangePassword: true,
+          isSuperAdmin: true,
+          organization: true,
         },
         orderBy: { id: "asc" },
         take: 51,
@@ -398,7 +438,14 @@ export async function workspaceRoutes(app: FastifyInstance) {
     since.setUTCHours(0, 0, 0, 0);
     since.setUTCDate(since.getUTCDate() - days + 1);
     const owner = req.actor.role === "manufacturer" ? req.actor.id : undefined;
-    const scope = owner ? { product: { manufacturerId: owner } } : {};
+    const agency =
+      req.actor.role === "monitor" ? req.actor.organization || "" : undefined;
+    const productScope = owner
+      ? { manufacturerId: owner }
+      : agency
+        ? { manufacturer: { agency } }
+        : {};
+    const scope = owner || agency ? { product: productScope } : {};
     const where = { ...scope, createdAt: { gte: since } };
     const [verdicts, locations, products, batches, reports, enquiries, daily] =
       await Promise.all([
@@ -410,17 +457,20 @@ export async function workspaceRoutes(app: FastifyInstance) {
             longitude: { not: null },
           },
         }),
-        db.product.count({ where: owner ? { manufacturerId: owner } : {} }),
+        db.product.count({ where: productScope }),
         db.batch.groupBy({
           by: ["approvalStatus"],
-          where: owner ? { product: { manufacturerId: owner } } : {},
+          where: { product: productScope },
           _count: true,
         }),
         owner
           ? Promise.resolve([])
           : db.report.groupBy({
               by: ["status"],
-              where: { createdAt: { gte: since } },
+              where: {
+                createdAt: { gte: since },
+                ...(agency ? { agency } : {}),
+              },
               _count: true,
             }),
         owner
@@ -433,14 +483,18 @@ export async function workspaceRoutes(app: FastifyInstance) {
           ? db.$queryRaw<
               { day: string; count: bigint }[]
             >`SELECT to_char(v."createdAt", 'YYYY-MM-DD') AS day, count(*) AS count FROM "Verification" v JOIN "Product" p ON p.id=v."productId" WHERE p."manufacturerId"=${owner} AND v."createdAt">=${since} GROUP BY day ORDER BY day`
-          : db.$queryRaw<
-              { day: string; count: bigint }[]
-            >`SELECT to_char("createdAt", 'YYYY-MM-DD') AS day, count(*) AS count FROM "Verification" WHERE "createdAt">=${since} GROUP BY day ORDER BY day`,
+          : agency
+            ? db.$queryRaw<
+                { day: string; count: bigint }[]
+              >`SELECT to_char(v."createdAt", 'YYYY-MM-DD') AS day, count(*) AS count FROM "Verification" v JOIN "Product" p ON p.id=v."productId" JOIN "Manufacturer" m ON m.id=p."manufacturerId" WHERE m.agency=${agency} AND v."createdAt">=${since} GROUP BY day ORDER BY day`
+            : db.$queryRaw<
+                { day: string; count: bigint }[]
+              >`SELECT to_char("createdAt", 'YYYY-MM-DD') AS day, count(*) AS count FROM "Verification" WHERE "createdAt">=${since} GROUP BY day ORDER BY day`,
       ]);
     return {
       days,
       since: since.toISOString(),
-      scope: owner ? "Your company" : "Platform",
+      scope: owner ? "Your company" : agency || "Platform",
       products,
       enquiries,
       locations,

@@ -37,7 +37,12 @@ export const registration = z
     company: text().optional(),
     rc: text().optional(),
     category: text().optional(),
-    agency: z.literal("NAFDAC").default("NAFDAC"),
+    agency: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z][A-Z0-9-]{1,29}$/)
+      .default("NAFDAC"),
   })
   .strict()
   .superRefine((v, c) => {

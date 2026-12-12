@@ -4,6 +4,7 @@
     "development": { "developmentClient": true, "distribution": "internal" },
     "preview": {
       "environment": "preview",
+      "env": { "EXPO_PUBLIC_API_URL": "https://verysure.onrender.com" },
       "distribution": "internal",
       "android": { "buildType": "apk" }
     },

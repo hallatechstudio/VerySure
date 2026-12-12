@@ -64,6 +64,7 @@ model User {
   phone String @unique
   passwordHash String
   mustChangePassword Boolean @default(false)
+  isSuperAdmin Boolean @default(false)
   address String
   role Role
   status AccountStatus @default(active)
@@ -88,7 +89,28 @@ model User {
   transfers Transfer[]
   auditLogs AuditLog[]
   reportUpdates ReportUpdate[]
+  invitations AccountInvitation[]
+  serviceOrders ServiceOrder[]
+  serviceMembership ServiceMembership?
   @@index([role, status])
+}
+model AccountInvitation {
+  id String @id @default(uuid())
+  email String @unique
+  name String
+  role Role
+  organization String?
+  invitedBy String
+  inviter User @relation(fields: [invitedBy], references: [id])
+  tokenHash String? @unique
+  expiresAt DateTime
+  acceptedAt DateTime?
+  revokedAt DateTime?
+  deliveryStatus String @default("sending")
+  updatedAt DateTime @updatedAt
+  sentAt DateTime?
+  createdAt DateTime @default(now())
+  @@index([createdAt, id])
 }
 model Session {
   id String @id @default(uuid())
@@ -264,6 +286,7 @@ model Report {
   user User @relation(fields: [userId], references: [id])
   product String
   code String
+  agency String @default("NAFDAC")
   description String
   photoId String?
   photo Photo? @relation(fields: [photoId], references: [id])
@@ -275,6 +298,13 @@ model Report {
   createdAt DateTime @default(now())
   @@index([userId, createdAt])
   @@index([status, createdAt])
+  @@index([agency, status, createdAt])
+}
+model CertifyingBody {
+  code String @id
+  name String
+  active Boolean @default(true)
+  createdAt DateTime @default(now())
 }
 model ReportUpdate {
   id String @id @default(uuid())
@@ -360,4 +390,21 @@ model AuditLog {
 model Counter {
   name String @id
   value Int
+}
+model ServiceMembership {
+  userId String @id
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+}
+model ServiceOrder {
+  id String @id
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  amountKobo Int
+  status PaymentStatus @default(pending)
+  checkoutUrl String?
+  idempotencyKey String
+  createdAt DateTime @default(now())
+  settledAt DateTime?
+  @@unique([userId, idempotencyKey])
 }

@@ -15,6 +15,7 @@ import {
 } from "./security.js";
 import { registration, text, location } from "./validation.js";
 import { deliverOtp } from "./providers.js";
+import { activeAgency } from "./certifying-bodies.js";
 declare module "fastify" {
   interface FastifyRequest {
     actor: User;
@@ -55,7 +56,10 @@ export async function authenticate(req: FastifyRequest) {
     "This sign-in is for administrator accounts only.",
     403,
   );
-  if (session.user.role === "monitor" && session.user.organization !== "NAFDAC")
+  if (
+    session.user.role === "monitor" &&
+    !(await activeAgency(session.user.organization || ""))
+  )
     throw new ApiError(
       403,
       "This regulatory account is no longer supported. Contact the administrator.",
@@ -87,8 +91,8 @@ async function sessionFor(
 ) {
   const user = await db.user.findUniqueOrThrow({ where: { id: userId } });
   requireValue(
-    user.role !== "monitor" || user.organization === "NAFDAC",
-    "Only NAFDAC regulatory accounts are supported.",
+    user.role !== "monitor" || (await activeAgency(user.organization || "")),
+    "This certifying body is inactive or unavailable. Contact the administrator.",
     403,
   );
   const surface = req.headers["x-app-surface"];
@@ -217,6 +221,11 @@ export async function authRoutes(app: FastifyInstance) {
         403,
       );
       const data = registration.parse(req.body);
+      if (data.role === "manufacturer")
+        requireValue(
+          await activeAgency(data.agency),
+          "Choose an active certifying body.",
+        );
       requireValue(
         req.headers["x-app-surface"] !== "mobile" ||
           data.role !== "manufacturer",
@@ -304,12 +313,19 @@ export async function authRoutes(app: FastifyInstance) {
           passwordHash: string;
           address: string;
           role: "consumer" | "retailer" | "wholesaler" | "manufacturer";
-          agency?: "NAFDAC";
+          agency?: string;
           company?: string;
           rc?: string;
           category?: string;
         };
         let id = String(randomInt(100000, 1000000));
+        if (data.role === "manufacturer")
+          requireValue(
+            await tx.certifyingBody.findFirst({
+              where: { code: data.agency, active: true },
+            }),
+            "The selected certifying body is no longer active. Request a new code.",
+          );
         while (await tx.user.findUnique({ where: { id } }))
           id = String(randomInt(100000, 1000000));
         await tx.user.create({

@@ -28,10 +28,12 @@ export async function partnerRoutes(app: FastifyInstance) {
       allow(req, ["manufacturer", "monitor"]);
       const owner =
         req.actor.role === "manufacturer" ? req.actor.id : undefined;
-      const companyScope = owner ? { id: owner } : { agency: "NAFDAC" };
+      const companyScope = owner
+        ? { id: owner }
+        : { agency: req.actor.organization || "" };
       const productScope = owner
         ? { manufacturerId: owner }
-        : { manufacturer: { agency: "NAFDAC" } };
+        : { manufacturer: { agency: req.actor.organization || "" } };
       const batchScope = { product: productScope };
       const [
         products,
@@ -63,14 +65,19 @@ export async function partnerRoutes(app: FastifyInstance) {
         }),
         owner
           ? Promise.resolve(0)
-          : db.report.count({ where: { status: { not: "resolved" } } }),
+          : db.report.count({
+              where: {
+                agency: req.actor.organization || "",
+                status: { not: "resolved" },
+              },
+            }),
         owner
           ? db.message.count({ where: { manufacturerId: owner, reply: null } })
           : Promise.resolve(0),
         db.verification.count({
           where: owner
             ? { product: productScope }
-            : { verdict: { not: "GENUINE" } },
+            : { product: productScope, verdict: { not: "GENUINE" } },
         }),
         db.notification.count({ where: { userId: req.actor.id, read: false } }),
         db.batch.findMany({
@@ -88,7 +95,10 @@ export async function partnerRoutes(app: FastifyInstance) {
         owner
           ? Promise.resolve([])
           : db.manufacturer.findMany({
-              where: { agency: "NAFDAC", status: "pending" },
+              where: {
+                agency: req.actor.organization || "",
+                status: "pending",
+              },
               orderBy: { user: { createdAt: "asc" } },
               take: 5,
               select: { id: true, name: true, category: true },
@@ -123,7 +133,7 @@ export async function partnerRoutes(app: FastifyInstance) {
       const where = {
         ...(req.actor.role === "manufacturer"
           ? { manufacturerId: req.actor.id }
-          : { manufacturer: { agency: "NAFDAC" } }),
+          : { manufacturer: { agency: req.actor.organization || "" } }),
         ...(query.search
           ? { name: { contains: query.search, mode: "insensitive" as const } }
           : {}),
@@ -160,7 +170,7 @@ export async function partnerRoutes(app: FastifyInstance) {
         product:
           req.actor.role === "manufacturer"
             ? { manufacturerId: req.actor.id }
-            : { manufacturer: { agency: "NAFDAC" } },
+            : { manufacturer: { agency: req.actor.organization || "" } },
         ...(query.status ? { approvalStatus: query.status } : {}),
         ...(query.search
           ? {

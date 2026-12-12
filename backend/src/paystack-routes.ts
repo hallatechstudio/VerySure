@@ -7,6 +7,7 @@ import { authenticate } from "./auth.js";
 import { requireValue, safeEqual } from "./security.js";
 import { settlePayment } from "./wallet.js";
 import { validatePaystackTransaction, verifyPaystack } from "./paystack.js";
+import { settleServiceOrder } from "./paid-services.js";
 
 const reference = z
   .string()
@@ -107,6 +108,16 @@ export async function paystackRoutes(app: FastifyInstance) {
         })
         .parse(event.data);
       validatePaystackTransaction(data, data.reference);
+      if (data.reference.startsWith("VS-SUB-")) {
+        const order = await db.serviceOrder.findUnique({
+          where: { id: data.reference },
+        });
+        if (!order) return { received: true };
+        return {
+          received: true,
+          ...(await settleServiceOrder(order.id, data)),
+        };
+      }
       const payment = await db.payment.findUnique({
         where: { id: data.reference },
       });

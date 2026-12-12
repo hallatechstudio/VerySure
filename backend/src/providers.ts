@@ -1,60 +1,15 @@
 import { config } from "./config.js";
 import { ApiError } from "./security.js";
-import nodemailer from "nodemailer";
+import { sendEmail } from "./mail.js";
+import { otpEmail } from "./emails.js";
 import { initializePaystack } from "./paystack.js";
 export async function deliverOtp(email: string, otp: string) {
   if (config.OTP_PROVIDER === "demo") return { demoCode: otp };
-  if (config.OTP_PROVIDER === "smtp") {
-    const transport = nodemailer.createTransport({
-      host: config.SMTP_HOST,
-      port: config.SMTP_PORT,
-      secure: config.SMTP_PORT === 465,
-      requireTLS: true,
-      auth: { user: config.SMTP_USER, pass: config.SMTP_PASS },
-      connectionTimeout: 10000,
-      greetingTimeout: 10000,
-      socketTimeout: 15000,
-      logger: false,
-      debug: false,
-    });
-    try {
-      const result = await transport.sendMail({
-        from: config.MAIL_FROM,
-        to: email,
-        subject: "Your Verysure verification code",
-        text: `Your Verysure verification code is ${otp}. It expires in five minutes. If you did not request this code, ignore this email.`,
-      });
-      if (!result.accepted?.length) throw new Error("Recipient not accepted");
-    } catch {
-      // Do not expose SMTP responses, credentials or OTPs in API errors/logs.
-      throw new ApiError(
-        502,
-        "The verification code could not be delivered. Please try again.",
-      );
-    } finally {
-      transport.close();
-    }
-    return {};
-  }
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${config.RESEND_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      from: config.OTP_FROM,
-      to: [email],
-      subject: "Your Verysure verification code",
-      text: `Your verification code is ${otp}. It expires in five minutes.`,
-    }),
-    signal: AbortSignal.timeout(10000),
-  });
-  if (!response.ok)
-    throw new ApiError(
-      502,
-      "The verification code could not be delivered. Please try again.",
-    );
+  await sendEmail(
+    otpEmail(email, otp),
+    config.OTP_PROVIDER,
+    "The verification code could not be delivered. Please try again.",
+  );
   return {};
 }
 export async function initiateCheckout(payment: {

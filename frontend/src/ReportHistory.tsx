@@ -83,8 +83,8 @@ export function ReportHistory({ report }: { report: Report }) {
             <>
               <Text style={S.h3}>Internal investigation note</Text>
               <Text style={S.small}>
-                Notes and assignments are visible only to NAFDAC and Admin.
-                Status changes are shared with the reporter.
+                Notes and assignments are visible only to certifying body and
+                Admin. Status changes are shared with the reporter.
               </Text>
               <Field
                 label="Case note"

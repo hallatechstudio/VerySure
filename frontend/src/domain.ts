@@ -12,13 +12,14 @@ export type User = {
   organization?: string;
   locationEnabled?: boolean;
   mustChangePassword?: boolean;
+  isSuperAdmin?: boolean;
   status: "active" | "suspended";
 };
 export type Manufacturer = {
   id: string;
   name: string;
   category: string;
-  agency: "NAFDAC";
+  agency: string;
   rc: string;
   status: "pending" | "approved" | "rejected";
   approval?: string;
@@ -51,7 +52,7 @@ export type Batch = {
   manufactured: string;
   expires: string;
   status: "active" | "recalled";
-  agency: "NAFDAC";
+  agency: string;
   approvalStatus: "pending" | "approved" | "rejected";
   qrCount?: number;
   activationFeeKobo: number;
@@ -181,7 +182,7 @@ export const roles: {
   },
   {
     value: "monitor",
-    title: "NAFDAC",
+    title: "Certifying body",
     description: "Review manufacturers, QR batches and product reports.",
     icon: "shield-outline",
   },

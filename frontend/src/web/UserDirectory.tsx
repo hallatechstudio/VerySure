@@ -9,6 +9,8 @@ type DirectoryUser = {
   name: string;
   email: string;
   role: Role;
+  isSuperAdmin?: boolean;
+  organization?: string;
   status: "active" | "suspended";
 };
 type Filter = { search: string; role: string; status: string };
@@ -273,8 +275,12 @@ export function UserDirectory() {
                     </td>
                     <td>
                       <span className="ud-role">
-                        {roles.find((role) => role.value === account.role)
-                          ?.title || "Unavailable"}
+                        {account.isSuperAdmin
+                          ? "Super Admin"
+                          : account.role === "monitor"
+                            ? account.organization || "Certifying body"
+                            : roles.find((role) => role.value === account.role)
+                                ?.title || "Unavailable"}
                       </span>
                     </td>
                     <td>
@@ -306,6 +312,9 @@ export function UserDirectory() {
                     <td className="ud-actions-column">
                       {account.id === user?.id ? (
                         <span className="ud-self">Current account</span>
+                      ) : account.isSuperAdmin ||
+                        (account.role === "admin" && !user?.isSuperAdmin) ? (
+                        <span className="ud-self">Super Admin managed</span>
                       ) : (
                         <button
                           className={`ud-row-action ${account.status === "active" ? "ud-suspend" : "ud-reactivate"}`}

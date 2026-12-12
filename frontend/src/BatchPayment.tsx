@@ -38,8 +38,8 @@ export function BatchPayment({
       <Text style={S.h3}>Manufacturer activation fee · {money(fee)}</Text>
       {batch.approvalStatus !== "approved" ? (
         <Text style={S.text}>
-          Pay only after NAFDAC approves this batch. Rejected applications are
-          not charged.
+          Pay only after certifying body approves this batch. Rejected
+          applications are not charged.
         </Text>
       ) : batch.status === "recalled" ? (
         <Text style={S.text}>
@@ -49,9 +49,9 @@ export function BatchPayment({
         <>
           <Badge text="Payment required" />
           <Text style={S.text}>
-            NAFDAC has approved this batch. Activate all its QR codes with a
-            single wallet payment. Consumer, retailer and wholesaler scans
-            remain free.
+            certifying body has approved this batch. Activate all its QR codes
+            with a single wallet payment. Consumer, retailer and wholesaler
+            scans remain free.
           </Text>
           <Text style={S.small}>Wallet balance: {money(balance)}</Text>
           {!!error && (

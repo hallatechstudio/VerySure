@@ -43,7 +43,7 @@ export async function adminRoutes(app: FastifyInstance) {
       db.user.count(),
       db.user.count({ where: { status: "active" } }),
       db.user.count({
-        where: { role: "monitor", organization: "NAFDAC", status: "active" },
+        where: { role: "monitor", status: "active" },
       }),
       db.manufacturer.count(),
       db.manufacturer.count({ where: { status: "pending" } }),
@@ -105,7 +105,9 @@ export async function adminRoutes(app: FastifyInstance) {
           })
           .parse(req.query);
         const where = {
-          ...(surface === "monitor" ? { agency: "NAFDAC" } : {}),
+          ...(surface === "monitor"
+            ? { agency: req.actor.organization || "" }
+            : {}),
           ...(query.status ? { status: query.status } : {}),
           ...(query.search
             ? {
@@ -162,6 +164,13 @@ export async function adminRoutes(app: FastifyInstance) {
           })
           .parse(req.query);
         const where = {
+          ...(surface === "monitor"
+            ? {
+                product: {
+                  manufacturer: { agency: req.actor.organization || "" },
+                },
+              }
+            : {}),
           ...(query.verdict ? { verdict: query.verdict } : {}),
           ...(query.search
             ? {
@@ -223,6 +232,9 @@ export async function adminRoutes(app: FastifyInstance) {
           })
           .parse(req.query);
         const where = {
+          ...(surface === "monitor"
+            ? { agency: req.actor.organization || "" }
+            : {}),
           ...(query.status ? { status: query.status } : {}),
           ...(query.search
             ? {

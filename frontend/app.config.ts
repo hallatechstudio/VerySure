@@ -13,18 +13,18 @@ export default (): ExpoConfig => {
   return {
     name: "Verysure",
     slug: "verysure-mobile",
-    owner: "afropethouse",
+    owner: "tunenova",
     extra: {
-      eas: { projectId: "7ee0b660-24c2-4c1e-94e8-4cfb761b420c" },
+      eas: { projectId: "570a8caf-d9ab-40b5-9398-dad9cfb105e2" },
     },
     scheme: "verysure",
-    version: "1.0.4",
+    version: "1.0.5",
     orientation: "portrait",
     userInterfaceStyle: "light",
     icon: "./assets/icon.png",
     ios: { supportsTablet: true, bundleIdentifier: "ng.verysure.mobile" },
     android: {
-      versionCode: 5,
+      versionCode: 6,
       package: "ng.verysure.mobile",
       adaptiveIcon: {
         foregroundImage: "./assets/adaptive-icon.png",

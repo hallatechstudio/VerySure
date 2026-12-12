@@ -60,7 +60,7 @@ export function ChangePassword({ required = false }: { required?: boolean }) {
       </Text>
       <Text style={S.text}>
         {required
-          ? "Replace the initial password provided by Admin before opening your NAFDAC workspace."
+          ? "Replace the initial password provided by Admin before opening your certifying body workspace."
           : "Use your current password to choose a new one. Other signed-in sessions will be revoked."}
       </Text>
       {opened ? (

@@ -10,6 +10,7 @@ export const API_URL = (
 ).replace(/\/$/, "");
 const TOKEN_KEY = "verysure-session";
 let token: string | undefined;
+let sessionRestored = false;
 export class NetworkError extends Error {
   constructor(
     message: string,
@@ -21,9 +22,11 @@ export class NetworkError extends Error {
 export async function restoreSession() {
   if (Platform.OS !== "web")
     token = (await SecureStore.getItemAsync(TOKEN_KEY)) ?? undefined;
+  sessionRestored = true;
 }
 export async function saveSession(value?: string) {
   token = value;
+  sessionRestored = true;
   if (Platform.OS !== "web") {
     if (value) await SecureStore.setItemAsync(TOKEN_KEY, value);
     else await SecureStore.deleteItemAsync(TOKEN_KEY);
@@ -34,6 +37,9 @@ export async function api<T = any>(
   method = "GET",
   data?: unknown,
 ): Promise<T> {
+  // Fast Refresh can reload this module without remounting the signed-in screen.
+  // Restore native bearer authentication before issuing any request.
+  if (Platform.OS !== "web" && !sessionRestored) await restoreSession();
   const headers: Record<string, string> = {};
   headers["X-App-Surface"] =
     Platform.OS === "web" ? (ADMIN_PORTAL ? "admin" : "dashboard") : "mobile";
@@ -48,7 +54,7 @@ export async function api<T = any>(
     response = await fetch(`${API_URL}${path}`, {
       method,
       headers,
-      credentials: "include",
+      credentials: Platform.OS === "web" ? "include" : "omit",
       body: data ? (multipart ? data : JSON.stringify(data)) : undefined,
       signal: controller.signal,
     });

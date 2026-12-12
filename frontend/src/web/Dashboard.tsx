@@ -8,9 +8,12 @@ import { AdminDashboard } from "./AdminDashboard";
 import { PartnerDashboard } from "./PartnerDashboard";
 import { Brand, Button, C, S } from "../theme";
 import { PasswordSetup } from "../ChangePassword";
+import { AcceptInvitation } from "./AcceptInvitation";
 
 export function Dashboard() {
   const { user, ready, logout } = useStore();
+  if (window.location.pathname === "/accept-invite")
+    return <AcceptInvitation />;
   if (!ready)
     return (
       <View

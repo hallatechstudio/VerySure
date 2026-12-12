@@ -79,6 +79,7 @@ export async function seedDatabase() {
       update: {},
       create: {
         ...user,
+        isSuperAdmin: user.role === "admin",
         passwordHash,
         address: "14 Adeola Odeku Street, Lagos",
         wallet: { create: { balanceKobo: 20000 } },

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { View, Text, ScrollView, Pressable } from "react-native";
 import { useStore } from "./store";
 import { api } from "./api";
@@ -25,8 +25,23 @@ export function Auth({
     dashboard ? "manufacturer" : "consumer",
   );
   const [form, setForm] = useState<Record<string, string>>({});
+  const [bodies, setBodies] = useState<{ code: string; name: string }[]>([]);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
+  useEffect(() => {
+    if (role !== "manufacturer" || step !== "register") return;
+    let active = true;
+    api<{ items: { code: string; name: string }[] }>("/api/certifying-bodies")
+      .then((data) => {
+        if (active) setBodies(data.items);
+      })
+      .catch((e: Error) => {
+        if (active) setError(e.message);
+      });
+    return () => {
+      active = false;
+    };
+  }, [role, step]);
   const [otp, setOtp] = useState("");
   const [challenge, setChallenge] = useState<{
     challengeId: string;
@@ -63,7 +78,7 @@ export function Auth({
           ? {
               rc: form.rc,
               category: form.category,
-              agency: "NAFDAC",
+              agency: form.agency || "NAFDAC",
             }
           : {}),
       };
@@ -159,10 +174,10 @@ export function Auth({
                 <Text style={S.h2}>From production to approval.</Text>
                 <Text style={S.text}>
                   Register products, generate or upload QR codes and submit
-                  batches for NAFDAC review. Manufacturers pay{" "}
+                  batches for certifying-body review. Manufacturers pay{" "}
                   {money(manufacturerBatchFeeKobo)} per new approved batch to
-                  activate its codes. Scanning stays free. NAFDAC and admin
-                  accounts are provisioned by an administrator.
+                  activate its codes. Scanning stays free. Certifying-body and
+                  admin accounts are provisioned by an administrator.
                 </Text>
               </View>
             </View>
@@ -290,7 +305,39 @@ export function Auth({
                     All QR batches from your company will be sent to this
                     agency.
                   </Text>
-                  <Text style={S.h3}>NAFDAC</Text>
+                  {bodies.map((body) => (
+                    <Pressable
+                      key={body.code}
+                      accessibilityRole="radio"
+                      accessibilityState={{
+                        checked: (form.agency || "NAFDAC") === body.code,
+                      }}
+                      onPress={() =>
+                        setForm((previous) => ({
+                          ...previous,
+                          agency: body.code,
+                        }))
+                      }
+                      style={{
+                        padding: 15,
+                        borderWidth: 1,
+                        borderColor:
+                          (form.agency || "NAFDAC") === body.code
+                            ? C.red
+                            : C.line,
+                        borderRadius: 12,
+                      }}
+                    >
+                      <Text style={S.h3}>{body.code}</Text>
+                      <Text style={S.small}>{body.name}</Text>
+                    </Pressable>
+                  ))}
+                  {!bodies.length && (
+                    <Text style={S.small}>
+                      No certifying bodies loaded. Check your connection before
+                      continuing.
+                    </Text>
+                  )}
                 </>
               )}
               <Button
