@@ -187,7 +187,7 @@ export async function invitationRoutes(app: FastifyInstance) {
         .parse(req.body);
       requireValue(
         invitationMailProvider(),
-        "Email invitations are not configured. Configure SMTP or Resend first.",
+        "Email invitations are not configured. Configure Zoho CPaaS or Resend first.",
         503,
       );
       requireValue(

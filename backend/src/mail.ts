@@ -1,69 +1,50 @@
-import nodemailer from "nodemailer";
 import { config } from "./config.js";
 import { ApiError } from "./security.js";
 import type { EmailMessage } from "./emails.js";
-export function invitationMailProvider(): "smtp" | "resend" | undefined {
+export type EmailProvider = "zoho" | "resend";
+export function invitationMailProvider(): EmailProvider | undefined {
   if (config.EMAIL_PROVIDER === "disabled") return;
-  const smtpReady = !!(
-    config.SMTP_HOST &&
-    config.SMTP_USER &&
-    config.SMTP_PASS &&
-    config.MAIL_FROM
-  );
+  const zohoReady = !!(config.ZOHO_CPAAS_API_KEY && config.ZOHO_FROM);
   const resendReady = !!(config.RESEND_API_KEY && config.OTP_FROM);
   const selected =
     config.EMAIL_PROVIDER ||
     (config.OTP_PROVIDER !== "demo" ? config.OTP_PROVIDER : undefined);
-  if (selected)
-    return selected === "smtp"
-      ? smtpReady
-        ? "smtp"
-        : undefined
-      : resendReady
-        ? "resend"
-        : undefined;
-  return smtpReady ? "smtp" : resendReady ? "resend" : undefined;
+  if (selected === "zoho") return zohoReady ? "zoho" : undefined;
+  if (selected === "resend") return resendReady ? "resend" : undefined;
+  return zohoReady ? "zoho" : resendReady ? "resend" : undefined;
 }
 export async function sendEmail(
   message: EmailMessage,
-  provider: "smtp" | "resend" | undefined,
+  provider: EmailProvider | undefined,
   failure = "The email could not be delivered. Check the email configuration and try again.",
 ) {
   if (!provider)
     throw new ApiError(
       503,
-      "Email invitations are not configured. Configure SMTP or Resend first.",
+      "Email invitations are not configured. Configure Zoho CPaaS or Resend first.",
     );
-  if (provider === "smtp") {
-    if (
-      !config.SMTP_HOST ||
-      !config.SMTP_USER ||
-      !config.SMTP_PASS ||
-      !config.MAIL_FROM
-    )
-      throw new ApiError(503, "SMTP email configuration is incomplete.");
-    const transport = nodemailer.createTransport({
-      host: config.SMTP_HOST,
-      port: config.SMTP_PORT,
-      secure: config.SMTP_PORT === 465,
-      requireTLS: true,
-      auth: { user: config.SMTP_USER, pass: config.SMTP_PASS },
-      connectionTimeout: 10000,
-      greetingTimeout: 10000,
-      socketTimeout: 15000,
-      logger: false,
-      debug: false,
-    });
+  if (provider === "zoho") {
+    if (!config.ZOHO_CPAAS_API_KEY || !config.ZOHO_FROM)
+      throw new ApiError(503, "Zoho CPaaS email configuration is incomplete.");
     try {
-      const result = await transport.sendMail({
-        from: config.MAIL_FROM,
-        ...message,
+      const response = await fetch("https://cpaas.zoho.com/v1.1/pm/email", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Zoho-enczapikey ${config.ZOHO_CPAAS_API_KEY}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          From: config.ZOHO_FROM,
+          To: message.to,
+          Subject: message.subject,
+          HtmlBody: message.html,
+        }),
+        signal: AbortSignal.timeout(10000),
       });
-      if (!result.accepted?.length) throw new Error("Recipient not accepted");
+      if (!response.ok) throw new Error("Zoho CPaaS rejected the email.");
     } catch {
       throw new ApiError(502, failure);
-    } finally {
-      transport.close();
     }
     return;
   }

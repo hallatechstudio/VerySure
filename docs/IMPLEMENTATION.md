@@ -25,7 +25,7 @@ All UI mutations now call explicit backend endpoints. No local demo store or cli
 
 ## Development providers
 
-Local development can use explicit demo adapters. Paystack hosted checkout now supports initialization, server-side verification, signed webhooks and automatic/manual payment checks. The supplied test key successfully initialized a sandbox checkout; its TEST success scenario was completed and verified through the backend, crediting a local test wallet exactly once. This is not a live-money test. SMTP and Resend email delivery are implemented; Render Free requires the HTTPS Resend adapter and a verified sender for all testers. These email credentials still need configuration. SMS remains a future adapter. See [DEPLOYMENT.md](DEPLOYMENT.md).
+Local development can use explicit demo adapters. Paystack hosted checkout now supports initialization, server-side verification, signed webhooks and automatic/manual payment checks. The supplied test key successfully initialized a sandbox checkout; its TEST success scenario was completed and verified through the backend, crediting a local test wallet exactly once. This is not a live-money test. Zoho CPaaS and Resend email delivery use HTTPS; configure a valid provider key and verified sender for production. Zoho CPaaS is the configured delivery provider. SMS remains a future adapter. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
 Sample product data is for development and cannot establish the authenticity of a real purchase. Generated sample EAN-13 values do not grant a GS1 allocation. Shape identifiers do not provide image-based shape recognition.
 

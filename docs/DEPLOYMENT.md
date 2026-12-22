@@ -56,20 +56,21 @@ activate Paystack, configure sk_live_ and live webhooks, configure real email
 and set NODE_ENV=production. Use a separate Neon branch/database for live
 customer wallets; do not carry demo/test balances into live operation.
 
-## Email OTP on Render Free
+## Email delivery on Render Free
 
-Gmail SMTP is blocked on Render Free. For real emails configure Resend HTTPS:
+Zoho CPaaS sends both OTP and invitation email over HTTPS. Configure the backend service:
 
 ```dotenv
-OTP_PROVIDER=resend
-RESEND_API_KEY=YOUR_RESEND_API_KEY
-OTP_FROM=Verysure <noreply@YOUR-VERIFIED-DOMAIN>
+EMAIL_PROVIDER=zoho
+OTP_PROVIDER=zoho
+ZOHO_CPAAS_API_KEY=YOUR_ZOHO_AGENT_API_KEY
+ZOHO_FROM=Verysure <noreply@YOUR-VERIFIED-DOMAIN>
 ```
 
-Verify your domain in Resend. Its onboarding@resend.dev sender only sends to
-your Resend account email, so it cannot serve all testers. Real email delivery
-still requires the user's working API key and verified sender. There is no
-silent fallback from failed email delivery to demo codes. OTP_PROVIDER=demo
+Verify the sender/domain in Zoho CPaaS first. Store the raw agent key as a
+Render secret; do not include the `Zoho-enczapikey` header prefix in the
+environment value. Configure these variables on the backend, never in the
+frontend. Failed delivery does not fall back to demo codes. `OTP_PROVIDER=demo`
 remains available only for local/testing and does not verify email ownership.
 
 ## Report photos

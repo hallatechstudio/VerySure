@@ -24,7 +24,7 @@ Errors return `{ "error": "Readable explanation", "code": "OPTIONAL_MACHINE_CODE
 | `PATCH /api/profile`           | `name`, `phone`, `address`, optional `company`, `locationEnabled`                                                                                                                 |
 | `GET /api/history?cursor=<id>` | Own verification history; 50 items and `nextCursor`                                                                                                                               |
 
-Public registration accepts `consumer`, `retailer`, `wholesaler` and `manufacturer`. Mobile sign-in is for the first three; the dashboard is for manufacturers, monitors and admins. Clients send `X-App-Surface: mobile` or `dashboard` to enforce this routing during authentication. The OTP expires after five minutes and permits at most five incorrect attempts. It can activate only one account, including under concurrent requests. Demo OTP responses include `demoCode`; SMTP and Resend responses do not. SMTP requires `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` and `MAIL_FROM` with `OTP_PROVIDER=smtp`. Port 465 uses implicit TLS; other ports require STARTTLS. Provider errors are returned without SMTP responses or credentials.
+Public registration accepts `consumer`, `retailer`, `wholesaler` and `manufacturer`. Mobile sign-in is for the first three; the dashboard is for manufacturers, monitors and admins. Clients send `X-App-Surface: mobile` or `dashboard` to enforce this routing during authentication. The OTP expires after five minutes and permits at most five incorrect attempts. It can activate only one account, including under concurrent requests. Demo OTP responses include `demoCode`; Zoho CPaaS and Resend responses do not. Zoho CPaaS uses `ZOHO_CPAAS_API_KEY` and a verified `ZOHO_FROM` sender over HTTPS. Provider errors are returned without provider responses or credentials.
 
 `/api/state` contains no passwords, session tokens or OTP hashes. Consumers, retailers and wholesalers receive their own account, wallet, history, reports, messages and notifications. Manufacturers receive their own product codes and inbox. Regulators receive oversight records and relevant scanner contact details. Administrators receive platform records and aggregate counts. Ordinary clients never receive the global product-code list or other users' wallets. Recent collections are bounded (normally 100 records; directory/user/product collections up to 500). Use history pagination for older checks; broader administrative pagination remains a scale-out improvement.
 
@@ -110,7 +110,7 @@ PAYMENT_PROVIDER=demo
 ALLOW_DEMO_PAYMENTS=true
 ```
 
-`OTP_PROVIDER=resend` uses `RESEND_API_KEY` and `OTP_FROM` for actual email delivery. SMS delivery is not implemented; add a provider adapter when the selected SMS service is known.
+`OTP_PROVIDER=zoho` uses Zoho CPaaS with `ZOHO_CPAAS_API_KEY` and `ZOHO_FROM`; `OTP_PROVIDER=resend` uses `RESEND_API_KEY` and `OTP_FROM`. SMS delivery is not implemented; add a provider adapter when the selected SMS service is known.
 
 `PAYMENT_PROVIDER=gateway` calls an HTTPS server-to-server bridge using `PAYMENT_INITIATE_URL` and `PAYMENT_API_KEY`. It sends `{ reference, amountKobo, currency: "NGN", method, email }` with the payment reference as an idempotency key and expects `{ externalRef, checkoutUrl }`. This is a bridge contract, not a completed vendor-specific Moniepoint integration.
 

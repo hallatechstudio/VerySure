@@ -13,7 +13,7 @@ const schema = z.object({
   SESSION_SECRET: z.string().min(32),
   OTP_SECRET: z.string().min(32),
   PHOTO_SIGNING_SECRET: z.string().min(32),
-  OTP_PROVIDER: z.enum(["demo", "resend", "smtp"]).default("demo"),
+  OTP_PROVIDER: z.enum(["demo", "resend", "zoho"]).default("demo"),
   PAYMENT_PROVIDER: z.enum(["demo", "gateway", "paystack"]).default("demo"),
   MANUFACTURER_BATCH_FEE_KOBO: z.coerce
     .number()
@@ -45,7 +45,7 @@ const schema = z.object({
       "WEB_APP_URL must use HTTP or HTTPS",
     )
     .default("http://localhost:8081"),
-  EMAIL_PROVIDER: z.enum(["smtp", "resend", "disabled"]).optional(),
+  EMAIL_PROVIDER: z.enum(["zoho", "resend", "disabled"]).optional(),
   UPLOAD_DIR: z.string().default("./uploads"),
   PHOTO_STORAGE: z
     .enum(["database", "local", "cloudinary"])
@@ -55,11 +55,8 @@ const schema = z.object({
   CLOUDINARY_API_SECRET: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
   OTP_FROM: z.string().optional(),
-  SMTP_HOST: z.string().optional(),
-  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(465),
-  SMTP_USER: z.string().optional(),
-  SMTP_PASS: z.string().optional(),
-  MAIL_FROM: z.string().optional(),
+  ZOHO_CPAAS_API_KEY: z.string().optional(),
+  ZOHO_FROM: z.string().optional(),
   PAYMENT_API_KEY: z.string().optional(),
   PAYMENT_INITIATE_URL: z.preprocess(
     (v) => (v === "" ? undefined : v),
@@ -89,14 +86,6 @@ if (
     "Production requires a live Paystack secret key. Use development for Paystack test-mode acceptance testing.",
   );
 if (
-  config.OTP_PROVIDER === "smtp" &&
-  (!config.SMTP_HOST ||
-    !config.SMTP_USER ||
-    !config.SMTP_PASS ||
-    !config.MAIL_FROM)
-)
-  throw new Error("SMTP configuration is incomplete.");
-if (
   config.NODE_ENV === "production" &&
   (config.OTP_PROVIDER === "demo" ||
     config.PAYMENT_PROVIDER === "demo" ||
@@ -122,6 +111,12 @@ if (
   (!config.RESEND_API_KEY || !config.OTP_FROM)
 )
   throw new Error("Resend configuration is incomplete.");
+if (
+  (config.OTP_PROVIDER === "zoho" ||
+    (config.NODE_ENV === "production" && config.EMAIL_PROVIDER === "zoho")) &&
+  (!config.ZOHO_CPAAS_API_KEY || !config.ZOHO_FROM)
+)
+  throw new Error("Zoho CPaaS email configuration is incomplete.");
 if (
   config.PAYMENT_PROVIDER === "gateway" &&
   (!config.PAYMENT_API_KEY ||

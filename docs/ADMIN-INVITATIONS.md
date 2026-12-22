@@ -31,17 +31,17 @@ Choose **Certifying bodies → Manage officers → Invite officer**. The same em
 
 ## Email configuration
 
-The supplied Gmail SMTP account is configured in the ignored local `backend/.env` with `EMAIL_PROVIDER=smtp`, `SMTP_PORT=465` and a Verysure sender name. Nodemailer uses TLS automatically for port 465; a separate SMTP_SECURE variable is not needed. Connection and authentication were verified without sending an email. Do not commit credentials or put them in frontend variables.
+Zoho CPaaS is the email delivery provider. Configure `EMAIL_PROVIDER=zoho` for invitations and `OTP_PROVIDER=zoho` for verification codes. Set `ZOHO_CPAAS_API_KEY` to the raw agent API key and `ZOHO_FROM` to a sender address verified with Zoho CPaaS. Store the key as a backend secret; never commit it or put it in frontend variables. The API key shown in chat must be revoked and replaced.
 
-`EMAIL_PROVIDER` supports smtp, resend or disabled. The sender requires the existing SMTP variables, or `RESEND_API_KEY` plus `OTP_FROM` for Resend. Invitation delivery is independent of `OTP_PROVIDER`: existing demo OTP settings remain unchanged, while live OTP emails use the new branded template when enabled.
+`EMAIL_PROVIDER` supports Zoho CPaaS, Resend or disabled. Resend uses `RESEND_API_KEY` and `OTP_FROM`. Invitation delivery is independently configurable from `OTP_PROVIDER`.
 
 `WEB_APP_URL=http://localhost:8081` currently controls invitation links. Before inviting users who are outside this computer, set it to the actual reachable/hosted **web dashboard** URL and allow that dashboard origin in CORS. Production requires HTTPS. This is distinct from `PUBLIC_API_URL`, which points to the backend. A static web host must route `/accept-invite` to its application entry page.
 
-Render Free blocks outbound SMTP ports 25, 465 and 587. Gmail SMTP is therefore suitable for the local setup and a host permitting those ports; use the supported HTTPS Resend integration or a paid Render instance for that deployment. Source: https://render.com/docs/free.
+Zoho CPaaS uses HTTPS, so it does not require outbound SMTP ports. The legacy SMTP settings remain commented in `backend/.env.example`; Nodemailer is no longer used.
 
 ## Design and validation
 
-Invitation and verification-code emails share off-white backgrounds, red accents, a clear action/code, expiry/security guidance and plain-text alternatives. Names/organisation text are escaped before being rendered into HTML. SMTP requires TLS; provider details and credentials are not exposed through API failures.
+Invitation and verification-code templates include plain-text and HTML content. Zoho CPaaS sends the HTML body through its documented endpoint. Names/organisation text are escaped before being rendered into HTML. Provider details and credentials are not exposed through API failures.
 
 Static, nonfunctional sample emails are available under ignored `backend/.local/email-previews/` as `admin-invitation.html`, `son-invitation.html` and `verification-code.html`. No live token or password appears in them.
 

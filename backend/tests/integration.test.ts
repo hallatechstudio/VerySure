@@ -4297,27 +4297,34 @@ test("SON and added certifying bodies support scoped registration, approvals, re
 });
 
 test("Super Admin email invitations grant only intended access, expire, revoke and accept once", async () => {
-  const mailer = await import("nodemailer");
   const inviteApp = await buildApp({ logger: false });
   const original = { ...config };
   Object.assign(config, {
-    EMAIL_PROVIDER: "smtp",
-    SMTP_HOST: "smtp.example.test",
-    SMTP_PORT: 465,
-    SMTP_USER: "mailer@example.test",
-    SMTP_PASS: "private-fixture-password",
-    MAIL_FROM: "Verysure <mailer@example.test>",
+    EMAIL_PROVIDER: "zoho",
+    ZOHO_CPAAS_API_KEY: "test-only-zoho-key",
+    ZOHO_FROM: "Verysure <mailer@example.test>",
   });
-  const messages: { to?: unknown; html?: unknown; text?: unknown }[] = [];
+  const messages: { to?: unknown; html?: unknown }[] = [];
   let fail = false;
-  const transport = mock.method(mailer.default, "createTransport", () => ({
-    async sendMail(message: { to?: unknown; html?: unknown; text?: unknown }) {
-      if (fail) throw new Error("private-fixture-password provider error");
-      messages.push(message);
-      return { accepted: [message.to] };
+  const request = mock.method(
+    globalThis,
+    "fetch",
+    async (_input: string | URL | Request, init?: RequestInit) => {
+      if (fail)
+        return new Response("Sensitive Zoho error test-only-zoho-key", {
+          status: 503,
+        });
+      const email = JSON.parse(String(init?.body)) as {
+        To: string;
+        HtmlBody: string;
+      };
+      messages.push({ to: email.To, html: email.HtmlBody });
+      return new Response(JSON.stringify({ status: "success" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     },
-    close() {},
-  }));
+  );
   const call = (
     url: string,
     payload?: Record<string, unknown>,
@@ -4331,7 +4338,7 @@ test("Super Admin email invitations grant only intended access, expire, revoke a
       payload,
     });
   const tokenFromMail = () => {
-    const token = String(messages.at(-1)?.text).match(
+    const token = String(messages.at(-1)?.html).match(
       /#token=([a-f0-9]{64})/,
     )?.[1];
     assert.ok(token);
@@ -4372,7 +4379,7 @@ test("Super Admin email invitations grant only intended access, expire, revoke a
     assert.equal(await db.user.count({ where: { email: stored.email } }), 0);
     assert.match(String(messages.at(-1)?.html), /Accept invitation/);
     assert.match(String(messages.at(-1)?.html), /#C42121/);
-    assert.ok(!String(messages.at(-1)?.text).includes("My-private-admin-2026"));
+    assert.ok(!String(messages.at(-1)?.html).includes("My-private-admin-2026"));
     const preview = await call("/api/auth/invitations/inspect", { token }, {});
     assert.equal(preview.statusCode, 200, preview.body);
     assert.equal(preview.json().role, "admin");
@@ -4579,7 +4586,7 @@ test("Super Admin email invitations grant only intended access, expire, revoke a
       "active",
     );
   } finally {
-    transport.mock.restore();
+    request.mock.restore();
     Object.assign(config, original);
     await inviteApp.close();
   }
@@ -5344,37 +5351,37 @@ test("mobile report history searches and filters 23 own reports across compact p
   assert.equal((await get("limit=51")).statusCode, 400);
 });
 
-test("SMTP signup delivers private codes for mobile buyers and web manufacturers", async () => {
-  const nodemailer = (await import("nodemailer")).default;
+test("Zoho signup delivers private codes for mobile buyers and web manufacturers", async () => {
   const original = { ...config };
   Object.assign(config, {
-    OTP_PROVIDER: "smtp",
-    SMTP_HOST: "smtp.example.test",
-    SMTP_PORT: 465,
-    SMTP_USER: "sender@example.test",
-    SMTP_PASS: "automated-test-only",
-    MAIL_FROM: "Verysure <sender@example.test>",
+    OTP_PROVIDER: "zoho",
+    ZOHO_CPAAS_API_KEY: "test-only-zoho-key",
+    ZOHO_FROM: "Verysure <sender@example.test>",
   });
   let code = "";
   let recipient = "";
   let reject = false;
-  let closed = 0;
-  const transport = mock.method(
-    nodemailer,
-    "createTransport",
-    () =>
-      ({
-        async sendMail(message: { to: string; text: string; html: string }) {
-          if (reject) throw new Error("Simulated delivery failure");
-          recipient = message.to;
-          code = message.text.match(/\b\d{6}\b/)![0];
-          assert.ok(message.html.includes(code));
-          return { accepted: [message.to] };
-        },
-        close() {
-          closed += 1;
-        },
-      }) as never,
+  let requests = 0;
+  const request = mock.method(
+    globalThis,
+    "fetch",
+    async (_input: string | URL | Request, init?: RequestInit) => {
+      requests++;
+      if (reject) return new Response("Provider unavailable", { status: 503 });
+      const email = JSON.parse(String(init?.body)) as {
+        To: string;
+        HtmlBody: string;
+      };
+      recipient = email.To;
+      code = email.HtmlBody.match(/font-size:36px[^>]*>(\d{6})<\/div>/)?.[1]
+        ?? "";
+      assert.ok(code);
+      assert.ok(email.HtmlBody.includes(code));
+      return new Response(JSON.stringify({ status: "success" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
   );
   try {
     const stamp = randomUUID();
@@ -5388,17 +5395,17 @@ test("SMTP signup delivers private codes for mobile buyers and web manufacturers
           ? { "x-client-type": "native" }
           : { origin: "http://localhost:8081" }),
       };
-      const email = `smtp-${role}-${stamp}@example.test`;
+      const email = `zoho-${role}-${stamp}@example.test`;
       const payload = {
-        name: `SMTP ${role}`,
+        name: `Zoho ${role}`,
         email,
         phone: `0809555000${index}`,
-        password: "Smtp-signup-password-2026",
+        password: "Zoho-signup-password-2026",
         address: "Signup test address",
         role,
-        ...(role !== "consumer" ? { company: `SMTP ${role}` } : {}),
+        ...(role !== "consumer" ? { company: `Zoho ${role}` } : {}),
         ...(role === "manufacturer"
-          ? { rc: "RC-SMTP", category: "Food & beverages", agency: "NAFDAC" }
+          ? { rc: "RC-ZOHO", category: "Food & beverages", agency: "NAFDAC" }
           : {}),
       };
       const requested = await app.inject({
@@ -5426,7 +5433,7 @@ test("SMTP signup delivers private codes for mobile buyers and web manufacturers
       );
     }
     reject = true;
-    const email = `smtp-failure-${stamp}@example.test`;
+    const email = `zoho-failure-${stamp}@example.test`;
     const failed = await app.inject({
       method: "POST",
       url: "/api/auth/request-code",
@@ -5436,7 +5443,7 @@ test("SMTP signup delivers private codes for mobile buyers and web manufacturers
         name: "Delivery failure",
         email,
         phone: "08095550009",
-        password: "Smtp-signup-password-2026",
+        password: "Zoho-signup-password-2026",
         address: "Signup test address",
         role: "consumer",
       },
@@ -5447,9 +5454,9 @@ test("SMTP signup delivers private codes for mobile buyers and web manufacturers
       (await db.otpChallenge.findFirstOrThrow({ where: { email } })).consumed,
       true,
     );
-    assert.equal(closed, 4);
+    assert.equal(requests, 4);
   } finally {
-    transport.mock.restore();
+    request.mock.restore();
     Object.assign(config, original);
   }
 });

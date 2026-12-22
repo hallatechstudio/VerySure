@@ -1,4 +1,4 @@
-# Render Free with HTTPS email delivery, Paystack and database-backed photos.
+# Render Free with Zoho CPaaS HTTPS email delivery, Paystack and database-backed photos.
 # Apply environment changes to an existing manually configured service yourself.
 services:
   - type: web
@@ -32,11 +32,13 @@ services:
         generateValue: true
       - key: PHOTO_SIGNING_SECRET
         generateValue: true
+      - key: EMAIL_PROVIDER
+        value: zoho
       - key: OTP_PROVIDER
-        value: resend
-      - key: RESEND_API_KEY
+        value: zoho
+      - key: ZOHO_CPAAS_API_KEY
         sync: false
-      - key: OTP_FROM
+      - key: ZOHO_FROM
         sync: false
       - key: PAYMENT_PROVIDER
         value: paystack
