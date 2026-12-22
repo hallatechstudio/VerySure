@@ -34,7 +34,9 @@ const schema = z.object({
     .transform((v) => v === "true"),
   CORS_ORIGINS: z
     .string()
-    .default("http://localhost:8081,http://localhost:8082"),
+    .default(
+      "http://localhost:8081,http://localhost:8082,https://verysureapp.com",
+    ),
   PUBLIC_API_URL: z.url().default("http://localhost:4000"),
   WEB_APP_URL: z
     .url()
