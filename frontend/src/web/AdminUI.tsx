@@ -1,3 +1,4 @@
+import { verificationLabel } from "../domain";
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { C, Icon } from "../theme";
@@ -113,10 +114,11 @@ export function PageHeading({
   );
 }
 export function Status({ value }: { value: string }) {
+  const status = value === "Genuine product" ? "GENUINE" : value === "Unconfirmed product" ? "UNCONFIRMED" : value;
   return (
-    <span className={`ad-status ad-status-${value.toLowerCase()}`}>
+    <span className={`ad-status ad-status-${["FAKE", "UNKNOWN", "UNCONFIRMED"].includes(status) ? "pending" : status.toLowerCase()}`}>
       <span />
-      {value.replaceAll("_", " ").toLowerCase()}
+      {verificationLabel(value).replaceAll("_", " ").toLowerCase()}
     </span>
   );
 }
@@ -330,7 +332,9 @@ export function actionName(value: string) {
     "notification.broadcast": "Notification sent",
     "wallet.credit": "Wallet credited",
     "platform.local-reset": "Local workspace reset",
-    "batch.review": "QR batch reviewed",
+    "batch.review": "Historical QR batch review",
+    "batch.create": "QR batch created",
+    "product.registration.review": "Product registration reviewed",
     "batch.activate": "Batch activated",
   };
   return labels[value] || value.replaceAll(".", " ").replaceAll("_", " ");

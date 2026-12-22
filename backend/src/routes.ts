@@ -1,6 +1,4 @@
 import { randomBytes, randomUUID, createHmac, randomInt } from "node:crypto";
-import { mkdir, writeFile, readFile, unlink } from "node:fs/promises";
-import path from "node:path";
 import sharp from "sharp";
 import jsQrModule from "jsqr";
 import type { QRCode, Options as QrOptions } from "jsqr";
@@ -8,7 +6,7 @@ import { z } from "zod";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { db } from "./db.js";
 import { authenticate, allow } from "./auth.js";
-import { config, uploadDir } from "./config.js";
+import { config } from "./config.js";
 import {
   ApiError,
   hashPassword,
@@ -23,6 +21,7 @@ import {
   key,
   location,
   publicId,
+  qrValue,
   text,
 } from "./validation.js";
 import { credit, lockWallets, settlePayment, verifyProduct } from "./wallet.js";
@@ -31,6 +30,15 @@ import { verificationDto, publicUserSelect, photoUrl } from "./state.js";
 import { issueNumber } from "./identifiers.js";
 import { ownPhotos, productInput, productDto } from "./workspace.js";
 import { commandId } from "./commands.js";
+import { payAndSubmitBatch } from "./batch-submissions.js";
+import { saveUpload, readUpload } from "./file-storage.js";
+import {
+  registeredCode,
+  codeFormat,
+  validateSymbol,
+  canonicalCodeValue,
+  retailEquivalent,
+} from "./product-codes.js";
 import { activeAgency, agencyCode } from "./certifying-bodies.js";
 const decodeQr = jsQrModule as unknown as (
   data: Uint8ClampedArray,
@@ -40,7 +48,7 @@ const decodeQr = jsQrModule as unknown as (
 ) => QRCode | null;
 const params = (req: FastifyRequest) => z.object({ id }).parse(req.params);
 async function updateReportStatus(req: FastifyRequest) {
-  allow(req, ["admin", "monitor"]);
+  allow(req, ["admin"]);
   const input = z
     .object({
       status: z.enum(["open", "investigating", "resolved"]),
@@ -143,7 +151,7 @@ async function approved(req: FastifyRequest) {
   const m = await db.manufacturer.findUnique({ where: { id: req.actor.id } });
   requireValue(
     m?.status === "approved" && (await activeAgency(m.agency)),
-    "Your manufacturer account must be approved by its active certifying body first.",
+    "Admin must approve your company before you can submit products or batches.",
     403,
   );
   return m;
@@ -189,7 +197,7 @@ export async function routes(app: FastifyInstance) {
   app.post("/api/verify", { preHandler: authenticate }, async (req) => {
     const input = z
       .object({
-        code: text(2048),
+        code: qrValue,
         idempotencyKey: key,
         location,
       })
@@ -214,6 +222,11 @@ export async function routes(app: FastifyInstance) {
               product: productDto(product),
               batch: {
                 ...batch,
+                cartonCount: undefined,
+                unitsPerCarton: undefined,
+                unitCount: undefined,
+                activationFeeKobo: undefined,
+                paidAt: undefined,
                 manufactured: batch.manufactured.toISOString().slice(0, 10),
                 expires: batch.expires.toISOString().slice(0, 10),
               },
@@ -454,29 +467,8 @@ export async function routes(app: FastifyInstance) {
       } catch {
         throw new ApiError(400, "The image cannot be processed.");
       }
-      const storageKey = `${randomUUID()}.jpg`;
-      if (config.PHOTO_STORAGE === "database") {
-        const photo = await db.photo.create({
-          data: {
-            userId: req.actor.id,
-            storageKey,
-            data: new Uint8Array(buffer),
-          },
-        });
-        return { photoId: photo.id, url: photoUrl(photo.id) };
-      }
-      await mkdir(uploadDir, { recursive: true });
-      const target = path.join(uploadDir, storageKey);
-      await writeFile(target, buffer, { flag: "wx" });
-      try {
-        const photo = await db.photo.create({
-          data: { userId: req.actor.id, storageKey },
-        });
-        return { photoId: photo.id, url: photoUrl(photo.id) };
-      } catch (error) {
-        await unlink(target).catch(() => {});
-        throw error;
-      }
+      const photo = await saveUpload(req.actor.id, buffer);
+      return { photoId: photo.id, url: photoUrl(photo.id) };
     },
   );
   app.get("/api/photos/:id", async (req, reply) => {
@@ -497,15 +489,22 @@ export async function routes(app: FastifyInstance) {
     );
     const photo = await db.photo.findUnique({ where: { id: photoId } });
     requireValue(photo, "Photo not found.", 404);
-    reply.header("Cache-Control", "private, no-store").type("image/jpeg");
-    if (photo.data) return Buffer.from(photo.data);
-    return readFile(path.join(uploadDir, photo.storageKey));
+    reply
+      .header("Cache-Control", "private, no-store")
+      .header("X-Content-Type-Options", "nosniff")
+      .type(photo.mimeType);
+    if (photo.kind === "document")
+      reply.header(
+        "Content-Disposition",
+        `inline; filename*=UTF-8''${encodeURIComponent(photo.filename || "document")}`,
+      );
+    return readUpload(photo);
   });
   app.post("/api/reports", { preHandler: authenticate }, async (req) => {
     const input = z
       .object({
         product: text(),
-        code: z.string().trim().max(2048).default(""),
+        code: z.string().max(2048).default(""),
         description: text(5000).min(10),
         photoId: z.uuid().optional(),
         location,
@@ -516,7 +515,7 @@ export async function routes(app: FastifyInstance) {
     if (input.photoId)
       requireValue(
         await db.photo.findFirst({
-          where: { id: input.photoId, userId: req.actor.id },
+          where: { id: input.photoId, userId: req.actor.id, kind: "image" },
         }),
         "Attach a photo from your account.",
         403,
@@ -543,17 +542,13 @@ export async function routes(app: FastifyInstance) {
           return { ...existing, assignedToId: undefined };
         }
       }
-      const knownCode = await tx.productCode.findFirst({
-        where: {
-          OR: [
-            { value: input.code },
-            ...(/^VS-[A-Z0-9-]+$/i.test(input.code)
-              ? [{ value: input.code.toUpperCase() }]
-              : []),
-          ],
-        },
-        select: { batch: { select: { agency: true } } },
-      });
+      const canonical = await canonicalCodeValue(tx, input.code);
+      const knownCode = canonical
+        ? await tx.productCode.findUnique({
+            where: { value: canonical },
+            select: { batch: { select: { agency: true } } },
+          })
+        : null;
       const report = await tx.report.create({
         data: {
           ...(reportId ? { id: reportId } : {}),
@@ -716,6 +711,21 @@ export async function routes(app: FastifyInstance) {
           targetId: product.id,
         },
       });
+      const officers = await tx.user.findMany({
+        where: {
+          role: "admin",
+          status: "active",
+        },
+        select: { id: true },
+      });
+      if (officers.length)
+        await tx.notification.createMany({
+          data: officers.map((officer) => ({
+            userId: officer.id,
+            title: "Product registration awaiting verification",
+            body: `${product.name}: ${product.regulatory}`,
+          })),
+        });
       return productDto(product);
     });
   });
@@ -809,7 +819,7 @@ export async function routes(app: FastifyInstance) {
         decoded?.data,
         "No readable QR code found. Upload one clear QR code per image.",
       );
-      const value = text(2048).parse(decoded.data);
+      const value = qrValue.parse(decoded.data);
       const photo = await db.photo.create({
         data: {
           userId: req.actor.id,
@@ -821,134 +831,313 @@ export async function routes(app: FastifyInstance) {
       return { photoId: photo.id, value };
     },
   );
-  app.post("/api/batches", { preHandler: authenticate }, async (req) => {
-    const manufacturer = await approved(req);
-    const input = z
-      .object({
-        productId: id,
-        number: text(),
-        quantity: z.number().int().min(1).max(5000),
-        manufactured: date,
-        expires: date,
-        type: z.literal("qr").default("qr"),
-        qrImageIds: z.array(z.uuid()).min(1).max(5000).optional(),
-      })
-      .strict()
-      .parse(req.body);
-    requireValue(
-      input.expires > input.manufactured,
-      "Expiry must be after manufacture.",
-    );
-    requireValue(
-      await db.product.findFirst({
-        where: { id: input.productId, manufacturerId: req.actor.id },
-      }),
-      "Product not found.",
-      404,
-    );
-    const assigned = await db.issuedBatch.findUnique({
-      where: { number: input.number },
-    });
-    requireValue(
-      !assigned || assigned.manufacturerId === req.actor.id,
-      "That official batch number belongs to another manufacturer.",
-      403,
-    );
-    if (/^(NAFDAC|SON)-/.test(input.number))
-      requireValue(
-        assigned?.manufacturerId === req.actor.id,
-        "Use an official batch number issued to your company.",
-      );
-    const generatedPrefix = randomBytes(5).toString("hex").toUpperCase();
-    const images = input.qrImageIds
-      ? await db.photo.findMany({
-          where: {
-            id: { in: input.qrImageIds },
-            userId: req.actor.id,
-            qrValue: { not: null },
-          },
+  app.post(
+    "/api/batches",
+    { preHandler: authenticate, bodyLimit: 12 * 1024 * 1024 },
+    async (req) => {
+      const manufacturer = await approved(req);
+      const input = z
+        .object({
+          draftId: z.uuid().optional(),
+          productId: id,
+          number: text(),
+          quantity: z.number().int().min(1).max(100000),
+          codeLevel: z.enum(["batch", "carton", "unit"]).optional(),
+          cartonCount: z.number().int().min(0).max(2000000000).default(0),
+          unitsPerCarton: z.number().int().min(0).max(2000000000).default(0),
+          codes: z.array(registeredCode).min(1).max(100000).optional(),
+          format: codeFormat.optional(),
+          manufactured: date,
+          expires: date,
+          type: z.enum(["qr", "barcode"]).default("qr"),
+          qrImageIds: z.array(z.uuid()).min(1).max(100000).optional(),
+          existingCodes: z.array(qrValue).min(1).max(100000).optional(),
         })
-      : [];
-    if (input.qrImageIds)
+        .strict()
+        .refine(
+          (value) =>
+            [value.qrImageIds, value.existingCodes, value.codes].filter(Boolean)
+              .length <= 1,
+          "Choose either uploaded QR images or existing QR values, not both.",
+        )
+        .parse(req.body);
       requireValue(
-        images.length === input.qrImageIds.length,
-        "Choose QR images uploaded by your account.",
+        input.expires > input.manufactured,
+        "Expiry must be after manufacture.",
       );
-    const values =
-      (input.qrImageIds
-        ? input.qrImageIds.map(
-            (imageId) => images.find((image) => image.id === imageId)!.qrValue!,
-          )
-        : undefined) ??
-      Array.from(
-        { length: input.quantity },
-        (_, i) => `VS-${generatedPrefix}-${String(i + 1).padStart(4, "0")}`,
+      requireValue(
+        await db.product.findFirst({
+          where: { id: input.productId, manufacturerId: req.actor.id },
+        }),
+        "Product not found.",
+        404,
       );
-    requireValue(
-      values.length === input.quantity &&
-        new Set(values).size === values.length,
-      "Provide exactly one unique code per unit.",
-    );
-    return db.$transaction(
-      async (tx) => {
-        await tx.$queryRaw`SELECT id FROM "Product" WHERE id=${input.productId} FOR UPDATE`;
+      const assigned = await db.issuedBatch.findUnique({
+        where: { number: input.number },
+      });
+      requireValue(
+        !assigned || assigned.manufacturerId === req.actor.id,
+        "That official batch number belongs to another manufacturer.",
+        403,
+      );
+      if (/^(NAFDAC|SON)-/.test(input.number))
         requireValue(
-          await tx.product.findFirst({
+          assigned?.manufacturerId === req.actor.id,
+          "Use an official batch number issued to your company.",
+        );
+      const level = input.codeLevel || "unit"; // Older clients retain their per-unit interpretation.
+      const physicalUnits = input.cartonCount * input.unitsPerCarton;
+      requireValue(
+        Number.isSafeInteger(physicalUnits) && physicalUnits <= 2000000000,
+        "The total physical-unit count is too large.",
+      );
+      requireValue(
+        level !== "carton" || input.cartonCount > 0,
+        "Enter the carton count for carton-level codes.",
+      );
+      const format =
+        input.format || (input.type === "barcode" ? "code128" : "qrcode");
+      requireValue(
+        !(
+          input.type === "barcode" &&
+          !input.codes &&
+          !input.existingCodes &&
+          !input.qrImageIds
+        ) || format === "code128",
+        "Generated barcodes use Code 128; import officially assigned retail barcode values.",
+      );
+      const generatedCount =
+        level === "batch"
+          ? 1
+          : level === "carton"
+            ? input.cartonCount
+            : input.quantity;
+      requireValue(
+        input.codes ||
+          input.existingCodes ||
+          input.qrImageIds ||
+          generatedCount <= 100000,
+        "Generate at most 100,000 distinct symbols in one request; carton and unit tracking counts can be larger for a shared batch code.",
+      );
+      const descriptorByValue = new Map(
+        input.codes?.map((code) => [code.value, code]),
+      );
+      const generatedPrefix = randomBytes(5).toString("hex").toUpperCase();
+      const images: Awaited<ReturnType<typeof db.photo.findMany>> = [];
+      if (input.qrImageIds)
+        for (let start = 0; start < input.qrImageIds.length; start += 1000)
+          images.push(
+            ...(await db.photo.findMany({
+              where: {
+                id: { in: input.qrImageIds.slice(start, start + 1000) },
+                userId: req.actor.id,
+                qrValue: { not: null },
+              },
+            })),
+          );
+      const imageById = new Map(images.map((image) => [image.id, image]));
+      const imageByValue = new Map(
+        images.map((image) => [image.qrValue, image]),
+      );
+      if (input.qrImageIds)
+        requireValue(
+          images.length === input.qrImageIds.length,
+          "Choose QR images uploaded by your account.",
+        );
+      const values =
+        input.codes?.map((code) => code.value) ??
+        input.existingCodes ??
+        (input.qrImageIds
+          ? input.qrImageIds.map((imageId) => imageById.get(imageId)!.qrValue!)
+          : undefined) ??
+        Array.from(
+          {
+            length:
+              level === "batch"
+                ? 1
+                : level === "carton"
+                  ? input.cartonCount
+                  : input.quantity,
+          },
+          (_, i) => `VS-${generatedPrefix}-${String(i + 1).padStart(4, "0")}`,
+        );
+      requireValue(
+        new Set(values).size === values.length &&
+          (level !== "unit" || values.length === input.quantity) &&
+          (level !== "carton" || values.length === input.cartonCount),
+        "Use distinct registered values. Carton-level coding needs one value per carton; a batch-level value can be shared across its cartons and units.",
+      );
+      for (const value of values) {
+        const descriptor = descriptorByValue.get(value);
+        validateSymbol(
+          value,
+          descriptor?.type || input.type,
+          descriptor?.format || format,
+        );
+      }
+      return db.$transaction(
+        async (tx) => {
+          if (input.draftId) {
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${input.draftId}, 0))::text AS locked`;
+            const saved = await tx.batchDraft.findFirst({
+              where: {
+                id: input.draftId,
+                userId: req.actor.id,
+                deletedAt: null,
+              },
+            });
+            requireValue(saved, "Save this draft before continuing.", 404);
+            if (saved.batchId) {
+              const existing = await tx.batch.findFirst({
+                where: {
+                  id: saved.batchId,
+                  product: { manufacturerId: req.actor.id },
+                },
+              });
+              requireValue(
+                existing,
+                "This batch was deleted. Create a new draft.",
+                409,
+              );
+              return existing;
+            }
+          }
+          await tx.$queryRaw`SELECT id FROM "Product" WHERE id=${input.productId} FOR UPDATE`;
+          const product = await tx.product.findFirst({
             where: { id: input.productId, manufacturerId: req.actor.id },
-          }),
-          "Product not found.",
-          404,
-        );
-        const profile = await tx.manufacturer.findUniqueOrThrow({
-          where: { id: req.actor.id },
-        });
-        requireValue(
-          profile.status === "approved",
-          "Manufacturer approval is required.",
-          403,
-        );
-        const batch = await tx.batch.create({
-          data: {
-            productId: input.productId,
-            number: input.number,
-            quantity: input.quantity,
-            manufactured: new Date(input.manufactured),
-            expires: new Date(input.expires),
-            agency: manufacturer.agency,
-            approvalStatus: "pending",
-            activationFeeKobo: config.MANUFACTURER_BATCH_FEE_KOBO,
-          },
-        });
-        for (let i = 0; i < values.length; i += 500)
-          await tx.productCode.createMany({
-            data: values.slice(i, i + 500).map((value) => ({
-              value,
-              batchId: batch.id,
-              type: input.type,
-              photoId: images.find((image) => image.qrValue === value)?.id,
-            })),
           });
-        const reviewers = await tx.user.findMany({
-          where: {
-            role: "monitor",
-            organization: manufacturer.agency,
-            status: "active",
-          },
-          select: { id: true },
-        });
-        if (reviewers.length)
-          await tx.notification.createMany({
-            data: reviewers.map((reviewer) => ({
-              userId: reviewer.id,
-              title: "QR batch awaiting approval",
-              body: `${input.number}: ${input.quantity} QR codes submitted to ${manufacturer.agency}.`,
-            })),
+          requireValue(product, "Product not found.", 404);
+          requireValue(
+            product.registrationStatus === "approved" &&
+              product.regulatory.trim(),
+            "Verify this product registration once before creating batches. Open Products for its status.",
+            409,
+          );
+          await tx.$queryRaw`SELECT id FROM "Manufacturer" WHERE id=${req.actor.id} FOR SHARE`;
+          await tx.$queryRaw`SELECT id FROM "User" WHERE id=${req.actor.id} FOR SHARE`;
+          const profile = await tx.manufacturer.findUniqueOrThrow({
+            where: { id: req.actor.id },
           });
-        return batch;
-      },
-      { timeout: 30000 },
-    );
-  });
+          requireValue(
+            profile.status === "approved",
+            "Manufacturer approval is required.",
+            403,
+          );
+          for (let start = 0; start < values.length; start += 1000) {
+            const part = values.slice(start, start + 1000);
+            const candidates = part.flatMap((value) => {
+              const alias = retailEquivalent(value);
+              return alias ? [value, alias] : [value];
+            });
+            const existing = await tx.productCode.findMany({
+              where: { value: { in: candidates } },
+              select: { value: true, type: true, format: true },
+            });
+            const byValue = new Map(existing.map((code) => [code.value, code]));
+            const collision = part.some((value) => {
+              if (byValue.has(value)) return true;
+              const alias = retailEquivalent(value);
+              const other = alias ? byValue.get(alias) : undefined;
+              if (!other) return false;
+              const incoming = descriptorByValue.get(value);
+              return (
+                ((incoming?.type || input.type) === "barcode" &&
+                  ["upca", "ean13"].includes(incoming?.format || format)) ||
+                (other.type === "barcode" &&
+                  ["upca", "ean13"].includes(other.format))
+              );
+            });
+            requireValue(
+              !collision,
+              "A code or equivalent UPC/EAN value already belongs to a batch. Use that existing batch, or register a distinct batch/carton code.",
+              409,
+            );
+          }
+          const batch = await tx.batch.create({
+            data: {
+              productId: input.productId,
+              number: input.number,
+              quantity: values.length,
+              codeLevel: level,
+              cartonCount: input.cartonCount,
+              unitsPerCarton: input.unitsPerCarton,
+              unitCount:
+                physicalUnits || (level === "unit" ? values.length : 0),
+              manufactured: new Date(input.manufactured),
+              expires: new Date(input.expires),
+              agency: manufacturer.agency,
+              submissionStatus: "draft",
+              approvalStatus: "pending",
+              reviewReason:
+                "Draft saved. Payment is required before submission to Admin.",
+              activationFeeKobo: config.MANUFACTURER_BATCH_FEE_KOBO,
+              paidAt:
+                config.MANUFACTURER_BATCH_FEE_KOBO === 0 ? new Date() : null,
+            },
+          });
+          for (let i = 0; i < values.length; i += 500)
+            await tx.productCode.createMany({
+              data: values.slice(i, i + 500).map((value) => ({
+                value,
+                batchId: batch.id,
+                type: descriptorByValue.get(value)?.type || input.type,
+                format: descriptorByValue.get(value)?.format || format,
+                reference: descriptorByValue.get(value)?.reference || {
+                  source:
+                    input.existingCodes || input.qrImageIds
+                      ? "values"
+                      : "generated",
+                },
+                photoId: imageByValue.get(value)?.id,
+              })),
+            });
+          requireValue(
+            await tx.user.findFirst({
+              where: { id: req.actor.id, status: "active" },
+            }),
+            "Manufacturer account is inactive.",
+            403,
+          );
+          requireValue(
+            await tx.certifyingBody.findFirst({
+              where: { code: profile.agency, active: true },
+            }),
+            "Certifying body is inactive.",
+            403,
+          );
+          await tx.auditLog.create({
+            data: {
+              actorId: req.actor.id,
+              action: "batch.create",
+              targetId: batch.id,
+              details: {
+                productId: product.id,
+                registrationStatus: product.registrationStatus,
+                quantity: values.length,
+                codeLevel: level,
+                cartonCount: input.cartonCount,
+                unitsPerCarton: input.unitsPerCarton,
+                unitCount: physicalUnits,
+                approvalMode: "paid-admin-submission",
+                codeSource: input.existingCodes
+                  ? "existing-values"
+                  : input.qrImageIds
+                    ? "existing-images"
+                    : "generated",
+              },
+            },
+          });
+          if (input.draftId)
+            await tx.batchDraft.update({
+              where: { id: input.draftId },
+              data: { batchId: batch.id },
+            });
+          return batch;
+        },
+        { timeout: 120000 },
+      );
+    },
+  );
   app.post(
     "/api/manufacturer/batches/:id/pay",
     { preHandler: authenticate },
@@ -957,68 +1146,7 @@ export async function routes(app: FastifyInstance) {
       z.object({})
         .strict()
         .parse(req.body ?? {});
-      return db.$transaction(async (tx) => {
-        await lockWallets(tx, [req.actor.id]);
-        const batchId = params(req).id;
-        await tx.$queryRaw`SELECT id FROM "Batch" WHERE id=${batchId} FOR UPDATE`;
-        const batch = await tx.batch.findFirst({
-          where: { id: batchId, product: { manufacturerId: req.actor.id } },
-        });
-        requireValue(batch, "Batch not found.", 404);
-        if (batch.paidAt || batch.activationFeeKobo === 0)
-          return { alreadyPaid: true, chargedKobo: 0 };
-        requireValue(
-          batch.approvalStatus === "approved",
-          "Your certifying body must approve this batch before you pay.",
-          409,
-        );
-        requireValue(
-          batch.status === "active",
-          "Recalled batches cannot be activated.",
-          409,
-        );
-        const debit = await tx.wallet.updateMany({
-          where: {
-            userId: req.actor.id,
-            balanceKobo: { gte: batch.activationFeeKobo },
-          },
-          data: { balanceKobo: { decrement: batch.activationFeeKobo } },
-        });
-        requireValue(
-          debit.count === 1,
-          "Insufficient manufacturer wallet balance. Add money to activate this approved batch.",
-          402,
-        );
-        await tx.walletTransaction.create({
-          data: {
-            userId: req.actor.id,
-            type: "charge",
-            amountKobo: -batch.activationFeeKobo,
-            reference: batch.id,
-            note: `QR batch activation: ${batch.number}`,
-          },
-        });
-        await tx.batch.update({
-          where: { id: batch.id },
-          data: { paidAt: new Date() },
-        });
-        await tx.auditLog.create({
-          data: {
-            actorId: req.actor.id,
-            action: "batch.paid",
-            targetId: batch.id,
-            details: { amountKobo: batch.activationFeeKobo },
-          },
-        });
-        await tx.notification.create({
-          data: {
-            userId: req.actor.id,
-            title: "QR batch activated",
-            body: `${batch.number}: payment received. Its QR codes are now available for free verification.`,
-          },
-        });
-        return { alreadyPaid: false, chargedKobo: batch.activationFeeKobo };
-      });
+      return payAndSubmitBatch(req.actor.id, params(req).id, false);
     },
   );
   app.post(
@@ -1026,78 +1154,23 @@ export async function routes(app: FastifyInstance) {
     { preHandler: authenticate },
     async (req) => {
       allow(req, ["monitor"]);
-      const input = z
-        .object({
-          status: z.enum(["approved", "rejected"]),
-          reason: text(2000).optional(),
-        })
-        .strict()
-        .parse(req.body);
-      requireValue(
-        input.status !== "rejected" || input.reason,
-        "Enter a rejection reason.",
+      throw new ApiError(
+        410,
+        "Batch approval is no longer required. Verify the product registration once instead.",
       );
-      return db.$transaction(async (tx) => {
-        const batchId = params(req).id;
-        await tx.$queryRaw`SELECT id FROM "Batch" WHERE id=${batchId} FOR UPDATE`;
-        const batch = await tx.batch.findUnique({
-          where: { id: batchId },
-          include: { product: true },
-        });
-        requireValue(batch, "Batch not found.", 404);
-        requireValue(
-          batch.agency === req.actor.organization,
-          "Only the assigned regulatory body can review this QR batch.",
-          403,
-        );
-        requireValue(
-          (await tx.productCode.count({ where: { batchId, type: "qr" } })) > 0,
-          "This legacy batch has no QR codes to approve. The manufacturer must submit a QR batch.",
-        );
-        requireValue(
-          batch.approvalStatus === "pending",
-          "This QR batch has already been reviewed.",
-          409,
-        );
-        await tx.batch.update({
-          where: { id: batchId },
-          data: {
-            approvalStatus: input.status,
-            reviewReason: input.reason,
-            reviewedBy: req.actor.id,
-            reviewedAt: new Date(),
-          },
-        });
-        await tx.notification.create({
-          data: {
-            userId: batch.product.manufacturerId,
-            title: `QR batch ${input.status}`,
-            body: `${batch.number}: ${input.reason || `approved by ${batch.agency}`}.`,
-          },
-        });
-        await tx.auditLog.create({
-          data: {
-            actorId: req.actor.id,
-            action: "batch.review",
-            targetId: batchId,
-            details: input,
-          },
-        });
-        return { ok: true };
-      });
     },
   );
   app.get(
     "/api/monitor/batches/:id/codes",
     { preHandler: authenticate },
     async (req) => {
-      allow(req, ["monitor"]);
+      allow(req, ["monitor", "admin"]);
       const batch = await db.batch.findUnique({
         where: { id: params(req).id },
       });
       requireValue(batch, "Batch not found.", 404);
       requireValue(
-        batch.agency === req.actor.organization,
+        req.actor.role === "admin" || batch.agency === req.actor.organization,
         "This batch belongs to another regulatory body.",
         403,
       );
@@ -1146,14 +1219,15 @@ export async function routes(app: FastifyInstance) {
     return { ok: true };
   });
   app.post(
-    "/api/monitor/manufacturers/:id/review",
+    "/api/admin/manufacturers/:id/review",
     { preHandler: authenticate },
     async (req) => {
-      allow(req, ["monitor", "admin"]);
+      allow(req, ["admin"]);
       const input = z
         .object({
           status: z.enum(["approved", "rejected"]),
           reason: text(2000).optional(),
+          agency: agencyCode.optional(),
         })
         .strict()
         .parse(req.body);
@@ -1161,6 +1235,11 @@ export async function routes(app: FastifyInstance) {
         input.status !== "rejected" || input.reason,
         "Enter a rejection reason.",
       );
+      if (input.agency)
+        requireValue(
+          await activeAgency(input.agency),
+          "Choose an active certifying body for product oversight.",
+        );
       const manufacturerId = params(req).id;
       return db.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM "Manufacturer" WHERE id=${manufacturerId} FOR UPDATE`;
@@ -1179,6 +1258,13 @@ export async function routes(app: FastifyInstance) {
           "This application has already been reviewed.",
           409,
         );
+        requireValue(
+          !input.agency ||
+            input.agency === manufacturer.agency ||
+            (await tx.product.count({ where: { manufacturerId } })) === 0,
+          "Oversight cannot be reassigned once products exist.",
+          409,
+        );
         const approval =
           input.status === "approved"
             ? await issueNumber(
@@ -1190,6 +1276,7 @@ export async function routes(app: FastifyInstance) {
           where: { id: manufacturerId },
           data: {
             status: input.status,
+            ...(input.agency ? { agency: input.agency } : {}),
             reason: input.reason,
             approval,
             approvedBy: req.actor.id,
@@ -1219,7 +1306,7 @@ export async function routes(app: FastifyInstance) {
     "/api/monitor/issue-batch",
     { preHandler: authenticate },
     async (req) => {
-      allow(req, ["monitor", "admin"]);
+      allow(req, ["admin"]);
       const input = z
         .object({ manufacturerId: publicId })
         .strict()

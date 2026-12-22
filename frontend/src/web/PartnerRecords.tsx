@@ -1,18 +1,21 @@
-import React, { useState } from "react";
+import { BatchDraftList, useBatchDraft, type EditorDraft } from "./BatchDrafts";
+import { AdminBatchDecision } from "./AdminBatchDecision";
+import { DocumentLinks } from "../CompanyDocuments";
+import React, { useEffect, useState } from "react";
 import QRCode from "qrcode";
 import { useStore } from "../store";
 import { api } from "../api";
 import {
-  money,
   type Manufacturer,
   type Product,
   type Batch,
   type Code,
 } from "../domain";
 import { ReferencePictures, type ReferencePicture } from "../ReferencePictures";
-import { ReportPhoto } from "../ReportPhoto";
 import { ProductDetails } from "../ProductDetails";
+import { ProductRegistrationReview } from "../ProductRegistrationReview";
 import { BatchReview } from "../BatchReview";
+import { ExistingQrCodes } from "./ExistingQrCodes";
 import { BatchPayment } from "../BatchPayment";
 import { QrImage, QrImport, QrExport, type ImportedQr } from "../QrFiles";
 import {
@@ -38,16 +41,32 @@ type Company = Manufacturer & {
   };
 };
 export function PartnerCompanies() {
-  const { request } = useStore();
+  const { request, user } = useStore();
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState("pending");
-  const list = useAdminList<Company>("/api/monitor/manufacturers", {
-    search: query,
-    status,
-  });
+  const [status, setStatus] = useState(user?.role === "admin" ? "pending" : "");
+  const list = useAdminList<Company>(
+    user?.role === "admin"
+      ? "/api/admin/manufacturers"
+      : "/api/monitor/manufacturers",
+    {
+      search: query,
+      status,
+    },
+  );
   const [selected, setSelected] = useState<string>();
   const company = list.items.find((item) => item.id === selected);
+  const [agency, setAgency] = useState("NAFDAC");
+  const [bodies, setBodies] = useState<{ code: string; name: string }[]>([]);
+  useEffect(() => {
+    if (user?.role === "admin")
+      void api<{ items: typeof bodies }>("/api/certifying-bodies")
+        .then((data) => setBodies(data.items))
+        .catch(() => {});
+  }, [user?.role]);
+  useEffect(() => {
+    if (company) setAgency(company.agency);
+  }, [company?.id]);
   const [reason, setReason] = useState("");
   const [decision, setDecision] = useState<"approved" | "rejected">();
   const [busy, setBusy] = useState(false);
@@ -56,8 +75,10 @@ export function PartnerCompanies() {
   return (
     <>
       <PageHeading
-        title="Company applications"
-        description="Inspect company registrations and supporting documents. Approving a company unlocks product registration; QR batches require a separate review."
+        title={
+          user?.role === "admin" ? "Company applications" : "Manufacturers"
+        }
+        description="Company registration information. Admin handles company approval; certifying bodies have read-only oversight."
       />
       <Notice error={list.error} success={success} />
       <div className="ad-panel">
@@ -114,7 +135,7 @@ export function PartnerCompanies() {
                         setError("");
                       }}
                     >
-                      {item.status === "pending"
+                      {item.status === "pending" && user?.role === "admin"
                         ? "Review application"
                         : "View company"}{" "}
                       ↗
@@ -154,7 +175,7 @@ export function PartnerCompanies() {
               ["Phone", company.user.phone],
               ["Address", company.user.address],
               ["Account access", <Status value={company.user.status} />],
-              ["Approval number", company.approval],
+              ["Verysure approval", company.approval],
             ]}
           />
           {!!company.reason && (
@@ -162,22 +183,36 @@ export function PartnerCompanies() {
           )}
           <h3>Supporting documents</h3>
           {company.documents?.length ? (
-            company.documents.map((uri, index) => (
-              <ReportPhoto
-                key={index}
-                uri={uri}
-                product={`${company.name} registration document`}
-                onRefresh={list.refresh}
-              />
-            ))
+            <DocumentLinks urls={company.documents} />
           ) : (
             <p className="ad-muted">
               No supporting documents were attached. Ask the manufacturer to
               update its application if evidence is required.
             </p>
           )}
-          {company.status === "pending" && (
+          {user?.role === "admin" && company.status === "pending" && (
             <div className="ad-form ad-section">
+              <label>
+                Product oversight body
+                <select
+                  value={agency}
+                  disabled={company._count.products > 0}
+                  onChange={(event) => setAgency(event.target.value)}
+                >
+                  {!bodies.some((body) => body.code === agency) && (
+                    <option value={agency}>{agency}</option>
+                  )}
+                  {bodies.map((body) => (
+                    <option key={body.code} value={body.code}>
+                      {body.name} ({body.code})
+                    </option>
+                  ))}
+                </select>
+                <small>
+                  This routes product information and reports. Admin still makes
+                  the approval decision.
+                </small>
+              </label>
               <label>
                 Reason if rejecting
                 <textarea
@@ -195,7 +230,7 @@ export function PartnerCompanies() {
                 <div className="ad-help">
                   <strong>
                     {decision === "approved"
-                      ? "Approve this company and issue its regulatory approval number?"
+                      ? "Approve this company for use of Verysure? This does not issue a regulatory certificate."
                       : "Reject this application and send your reason to the manufacturer?"}
                   </strong>
                   <div className="ad-actions" style={{ marginTop: 12 }}>
@@ -207,10 +242,11 @@ export function PartnerCompanies() {
                         setError("");
                         try {
                           await request(
-                            `/api/monitor/manufacturers/${company.id}/review`,
+                            `/api/admin/manufacturers/${company.id}/review`,
                             "POST",
                             {
                               status: decision,
+                              agency,
                               ...(decision === "rejected"
                                 ? { reason: reason.trim() }
                                 : {}),
@@ -266,37 +302,6 @@ export function PartnerCompanies() {
               )}
             </div>
           )}
-          {company.status === "approved" && (
-            <div className="ad-section">
-              <h3>Official batch number</h3>
-              <p className="ad-muted">
-                Issue a number for the manufacturer to use on a production
-                batch. This does not approve its QR codes.
-              </p>
-              <Notice error={error} />
-              <button
-                className="ad-button"
-                disabled={busy}
-                onClick={async () => {
-                  setBusy(true);
-                  setError("");
-                  try {
-                    await request("/api/monitor/issue-batch", "POST", {
-                      manufacturerId: company.id,
-                    });
-                    setSuccess(`A batch number was issued to ${company.name}.`);
-                    setSelected(undefined);
-                  } catch (e) {
-                    setError((e as Error).message);
-                  } finally {
-                    setBusy(false);
-                  }
-                }}
-              >
-                Issue official batch number
-              </button>
-            </div>
-          )}
         </Modal>
       )}
     </>
@@ -304,40 +309,71 @@ export function PartnerCompanies() {
 }
 
 type ProductRow = Product & { batchCount: number };
-export function PartnerProducts() {
+export function PartnerProducts({
+  onBatches,
+}: { onBatches?: () => void } = {}) {
   const { state, user } = useStore();
+  const maker = user!.role === "manufacturer";
+  const numberLabel = `${(maker ? state.manufacturers.find((item) => item.id === user!.id)?.agency : user?.organization) || "NAFDAC"} number`;
   const approved =
     state.manufacturers.find((item) => item.id === user!.id)?.status ===
     "approved";
+  const [status, setStatus] = useState(user?.role === "admin" ? "pending" : "");
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const list = useAdminList<ProductRow>("/api/workspace/products", {
     search: query,
+    registrationStatus: status,
   });
   const [selected, setSelected] = useState<string>();
   const [editing, setEditing] = useState<ProductRow | "new">();
   const product = list.items.find((item) => item.id === selected);
+  const [registered, setRegistered] = useState<Product>();
   return (
     <>
       <PageHeading
-        title="Products"
-        description="Maintain accurate product details, ingredients and reference pictures before submitting QR batches."
+        title={maker ? "Products" : "Product registrations"}
+        description="Admin reviews product registrations. Paid batch submissions are reviewed separately before QR codes become available."
         action={
-          <button
-            className="ad-button ad-primary"
-            disabled={!approved}
-            onClick={() => setEditing("new")}
-          >
-            ＋ Register product
-          </button>
+          maker ? (
+            <button
+              className="ad-button ad-primary"
+              disabled={!approved}
+              onClick={() => setEditing("new")}
+            >
+              ＋ Register product
+            </button>
+          ) : undefined
         }
       />
-      {!approved && (
+      {maker && !approved && (
         <div className="ad-notice">
-          Your company must be approved by the certifying body before you can
-          register or change products. Check Company & account for review
-          feedback.
+          Your company must be approved by Admin before you can register or
+          change products. Check Company & account for review feedback.
         </div>
+      )}
+      {registered && (
+        <section
+          className="ad-panel ad-padded"
+          style={{ marginBottom: 24 }}
+          role="status"
+        >
+          <h2>Product submitted for review</h2>
+          <p>
+            <strong>{registered.name}</strong> · {numberLabel}:{" "}
+            {registered.regulatory}
+          </p>
+          <p className="ad-muted">
+            Admin will review the registration details. Once verified, open QR
+            batches, create a batch and click Next to review its fee and your
+            wallet balance. You can then make payment or top up your wallet.
+          </p>
+          {onBatches && (
+            <button className="ad-button" onClick={onBatches}>
+              View batches
+            </button>
+          )}
+        </section>
       )}
       <Notice error={list.error} />
       <div className="ad-panel">
@@ -349,14 +385,26 @@ export function PartnerProducts() {
             if (search === query) void list.refresh();
           }}
           busy={list.busy}
-        />
+        >
+          <select
+            aria-label="Product registration status"
+            value={status}
+            onChange={(e) => setStatus(e.target.value)}
+          >
+            <option value="">All registrations</option>
+            <option value="pending">Pending verification</option>
+            <option value="approved">Verified</option>
+            <option value="rejected">Rejected</option>
+          </select>
+        </ListToolbar>
         <div className="ad-table-scroll">
           <table className="ad-table">
             <thead>
               <tr>
                 <th>Product</th>
                 <th>Pack size</th>
-                <th>Regulatory number</th>
+                <th>{numberLabel}</th>
+                <th>Registration</th>
                 <th>Batches</th>
                 <th>Action</th>
               </tr>
@@ -373,6 +421,9 @@ export function PartnerProducts() {
                     <small>{item.unit}</small>
                   </td>
                   <td>{item.regulatory}</td>
+                  <td>
+                    <Status value={item.registrationStatus || "pending"} />
+                  </td>
                   <td>{item.batchCount}</td>
                   <td>
                     <button
@@ -390,7 +441,11 @@ export function PartnerProducts() {
         {!list.items.length && (
           <Empty
             title={list.busy ? "Loading products" : "No products registered"}
-            text="Add your first product after your company has been approved."
+            text={
+              maker
+                ? "Register a product after company approval, then have its registration verified once."
+                : "Product registrations assigned to your agency appear here."
+            }
             icon="cube-outline"
           />
         )}
@@ -399,7 +454,7 @@ export function PartnerProducts() {
       {product && (
         <Modal
           title={product.name}
-          subtitle="Registered product information"
+          subtitle="Product registration and declared information"
           onClose={() => setSelected(undefined)}
         >
           <div className="pw-editor">
@@ -407,12 +462,26 @@ export function PartnerProducts() {
           </div>
           <Info
             rows={[
-              ["Regulatory number", product.regulatory],
+              [numberLabel, product.regulatory],
+              [
+                "Registration",
+                <Status value={product.registrationStatus || "pending"} />,
+              ],
+              ["Registration feedback", product.registrationReason],
               ["Pack description", product.unit],
               ["Batch records", product.batchCount],
             ]}
           />
-          {!product.batchCount && approved ? (
+          {user?.role === "admin" && (
+            <ProductRegistrationReview
+              product={product}
+              onReviewed={async () => {
+                setSelected(undefined);
+                await list.refresh();
+              }}
+            />
+          )}
+          {maker && !product.batchCount && approved ? (
             <div className="ad-actions">
               <button
                 className="ad-button ad-primary"
@@ -421,7 +490,7 @@ export function PartnerProducts() {
                   setEditing(product);
                 }}
               >
-                Edit draft product
+                Edit product details
               </button>
               <DeleteProduct
                 product={product}
@@ -431,20 +500,28 @@ export function PartnerProducts() {
                 }}
               />
             </div>
-          ) : (
+          ) : maker && product.batchCount > 0 ? (
             <div className="ad-help">
               Product details are locked once batch records exist. Register a
-              new product version to preserve the information the certifying
-              body reviewed.
+              new product version to preserve the verified product information.
             </div>
-          )}
+          ) : null}
+          {maker &&
+            !product.batchCount &&
+            product.registrationStatus === "approved" && (
+              <div className="ad-help">
+                Editing verified product details requires a new registration
+                check before creating batches.
+              </div>
+            )}
         </Modal>
       )}
       {editing && (
         <ProductEditor
           product={editing === "new" ? undefined : editing}
           close={() => setEditing(undefined)}
-          done={async () => {
+          done={async (saved) => {
+            if (editing === "new") setRegistered(saved);
             setEditing(undefined);
             await list.refresh();
           }}
@@ -510,9 +587,12 @@ function ProductEditor({
 }: {
   product?: Product;
   close: () => void;
-  done: () => Promise<void>;
+  done: (saved: Product) => Promise<void>;
 }) {
-  const { request } = useStore();
+  const { request, state, user } = useStore();
+  const agency =
+    state.manufacturers.find((item) => item.id === user?.id)?.agency ||
+    "NAFDAC";
   const [form, setForm] = useState({
     name: product?.name || "",
     category: product?.category || "",
@@ -542,6 +622,8 @@ function ProductEditor({
         <input
           required={required}
           maxLength={200}
+          placeholder={key === "name" ? "e.g. Nestlé bottled water" : key === "category" ? "e.g. Bottled water, soft drinks or dairy products" : undefined}
+          list={key === "category" ? "product-category-examples" : undefined}
           value={form[key]}
           onChange={(e) =>
             setForm((prev) => ({ ...prev, [key]: e.target.value }))
@@ -565,7 +647,7 @@ function ProductEditor({
           setBusy(true);
           setError("");
           try {
-            await request(
+            const saved = await request<Product>(
               `/api/products${product ? `/${product.id}` : ""}`,
               product ? "PATCH" : "POST",
               {
@@ -574,7 +656,7 @@ function ProductEditor({
                 referencePhotoIds: pictures.map((item) => item.id),
               },
             );
-            await done();
+            await done(saved);
           } catch (e) {
             setError((e as Error).message);
           } finally {
@@ -582,11 +664,39 @@ function ProductEditor({
           }
         }}
       >
+        <section className="ad-help" style={{ display: "grid", gap: 10 }}>
+          <h3 style={{ margin: 0 }}>Product registration</h3>
+          <label htmlFor="product-regulatory-number">
+            {agency} number <span aria-hidden="true">*</span>
+          </label>
+          <input
+            id="product-regulatory-number"
+            required
+            maxLength={200}
+            value={form.regulatory}
+            placeholder={
+              agency === "NAFDAC"
+                ? "e.g. A4-0123"
+                : "Enter the product’s certifying body number"
+            }
+            aria-describedby="registration-number-help"
+            onChange={(e) =>
+              setForm((prev) => ({ ...prev, regulatory: e.target.value }))
+            }
+          />
+          <small id="registration-number-help">
+            Use the number printed on the product label or its registration
+            certificate. This is different from a production batch number. The
+            registration is reviewed before you can create QR batches.
+          </small>
+        </section>
         <div className="ad-form-grid">
           {field("name", "Product name")}
-          {field("category", "Category")}
-          {field("unit", "Pack description (e.g. 12 × 50 cl)")}
-          {field("regulatory", "Product regulatory number")}
+          {field("category", "Product category")}
+          <datalist id="product-category-examples">
+            {["Bottled water", "Soft drinks", "Dairy products", "Packaged foods", "Medicines", "Cosmetics", "Household products"].map(category => <option key={category} value={category} />)}
+          </datalist>
+          {field("unit", "Pack description (e.g. one 50 cL bottle or 12 × 50 cL)")}
           <label>
             Size per unit
             <input
@@ -618,6 +728,7 @@ function ProductEditor({
           Description
           <textarea
             maxLength={5000}
+            placeholder="e.g. A 50 cL bottle of Nestlé drinking water. Describe the product and its intended use."
             value={form.description}
             onChange={(e) =>
               setForm((prev) => ({ ...prev, description: e.target.value }))
@@ -626,6 +737,7 @@ function ProductEditor({
         </label>
         <div className="ad-section">
           <h3>Ingredients & quantities</h3>
+          <p className="ad-muted">Add ingredients one at a time in the order shown on the label. These details appear when customers look up the product.</p>
           <div className="ad-form">
             {ingredients.map((item, index) => (
               <div className="pw-ingredient" key={index}>
@@ -746,7 +858,7 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
     "approved";
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState(maker ? "" : "pending");
+  const [status, setStatus] = useState("");
   const list = useAdminList<BatchRow>("/api/workspace/batches", {
     search: query,
     status,
@@ -754,35 +866,48 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
   const [selected, setSelected] = useState<string>();
   const batch = list.items.find((item) => item.id === selected);
   const [creating, setCreating] = useState(false);
+  const [draftRevision, setDraftRevision] = useState(0);
+  const [editorDraft, setEditorDraft] = useState<EditorDraft>();
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   return (
     <>
       <PageHeading
-        title={maker ? "QR batches" : "QR batch reviews"}
+        title="Batches"
         description={
           maker
-            ? "Generate new codes or import existing QR images. Every batch is sent to the certifying body for a separate decision."
-            : "Inspect complete product and batch records, view QR codes and record your approval decision."
+            ? "Create or resume a batch, then review payment in the next step."
+            : "Inspect submitted product batches and review their QR codes."
         }
         action={
           maker ? (
             <button
               className="ad-button ad-primary"
               disabled={!approved}
-              onClick={() => setCreating(true)}
+              onClick={() => {
+                setEditorDraft(undefined);
+                setCreating(true);
+              }}
             >
-              ＋ Create QR batch
+              ＋ Create batch
             </button>
           ) : undefined
         }
       />
       {maker && !approved && (
         <div className="ad-notice">
-          the certifying body company approval is required before creating a QR
-          batch.
+          Company approval is required before creating a QR batch.
         </div>
+      )}
+      {maker && (
+        <BatchDraftList
+          revision={draftRevision}
+          onResume={(draft) => {
+            setEditorDraft(draft);
+            setCreating(true);
+          }}
+        />
       )}
       <Notice error={list.error} />
       <div className="ad-panel">
@@ -796,11 +921,11 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
           }}
         >
           <select
-            aria-label="Batch approval status"
+            aria-label="Batch eligibility status"
             value={status}
             onChange={(e) => setStatus(e.target.value)}
           >
-            <option value="">All decisions</option>
+            <option value="">All eligibility states</option>
             {["pending", "approved", "rejected"].map((value) => (
               <option key={value}>{value}</option>
             ))}
@@ -812,9 +937,9 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
               <tr>
                 <th>Product / batch</th>
                 {!maker && <th>Manufacturer</th>}
-                <th>QR codes</th>
+                <th>Codes</th>
                 <th>Expiry</th>
-                <th>Approval</th>
+                <th>Eligibility</th>
                 <th>Action</th>
               </tr>
             </thead>
@@ -824,17 +949,31 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
                   <td>
                     <strong>{item.product.name}</strong>
                     <small>{item.number}</small>
+                    {(maker || user?.role === "admin") &&
+                      !!item.cartonCount && (
+                        <small>
+                          {item.cartonCount.toLocaleString()} cartons ·{" "}
+                          {(item.unitCount || 0).toLocaleString()} units
+                        </small>
+                      )}
                     {item.status === "recalled" && <Status value="recalled" />}
                   </td>
                   {!maker && <td>{item.companyName}</td>}
                   <td>{item.qrCount?.toLocaleString()}</td>
                   <td>{date(item.expires)}</td>
                   <td>
-                    <Status value={item.approvalStatus} />
-                    {maker &&
-                      item.approvalStatus === "approved" &&
-                      item.activationFeeKobo > 0 &&
-                      !item.paidAt && <small>Awaiting activation</small>}
+                    <Status
+                      value={
+                        item.submissionStatus === "draft"
+                          ? "draft"
+                          : maker &&
+                              item.approvalStatus === "approved" &&
+                              item.activationFeeKobo > 0 &&
+                              !item.paidAt
+                            ? "payment_pending"
+                            : item.approvalStatus
+                      }
+                    />
                   </td>
                   <td>
                     <button
@@ -845,8 +984,10 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
                         setError("");
                       }}
                     >
-                      {!maker && item.approvalStatus === "pending"
-                        ? "Review batch"
+                      {maker &&
+                      (item.submissionStatus === "draft" ||
+                        (item.activationFeeKobo > 0 && !item.paidAt))
+                        ? "Continue to payment"
                         : "View batch"}{" "}
                       ↗
                     </button>
@@ -862,7 +1003,7 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
             text={
               maker
                 ? "Register a product and submit its first QR batch."
-                : "Manufacturer batch submissions appear here for review."
+                : "Manufacturer batches appear here for oversight."
             }
             icon="qr-code-outline"
           />
@@ -871,10 +1012,13 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
       </div>
       {creating && (
         <BatchEditor
-          close={() => setCreating(false)}
-          done={async () => {
+          key={editorDraft?.id || "new"}
+          initial={editorDraft}
+          onWallet={onWallet}
+          close={() => {
             setCreating(false);
-            await list.refresh();
+            setDraftRevision((v) => v + 1);
+            void list.refresh();
           }}
         />
       )}
@@ -886,22 +1030,65 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
             if (!busy) setSelected(undefined);
           }}
         >
+          {user?.role === "admin" && (
+            <AdminBatchDecision
+              batch={batch}
+              onReviewed={async () => {
+                setSelected(undefined);
+                await list.refresh();
+              }}
+            />
+          )}
           {maker ? (
             <>
               <Info
                 rows={[
-                  ["Approval", <Status value={batch.approvalStatus} />],
+                  ["Eligibility", <Status value={batch.approvalStatus} />],
                   ["Batch status", <Status value={batch.status} />],
-                  ["QR codes", batch.qrCount],
+                  ["Product codes", batch.qrCount],
                   ["Manufactured", date(batch.manufactured)],
                   ["Expires", date(batch.expires)],
-                  ["Review feedback", batch.reviewReason],
+                  ["Eligibility notes", batch.reviewReason],
                 ]}
               />
               <div className="pw-editor">
                 <ProductDetails product={batch.product} />
-                <BatchPayment batch={batch} onWallet={onWallet} />
+                <BatchPayment
+                  batch={batch}
+                  onWallet={onWallet}
+                  onUpdated={list.refresh}
+                />
               </div>
+              {batch.submissionStatus === "draft" && !batch.paidAt && (
+                <button
+                  className="ad-text-button"
+                  disabled={busy}
+                  onClick={async () => {
+                    if (
+                      !window.confirm(
+                        "Delete this unpaid batch draft and its QR codes?",
+                      )
+                    )
+                      return;
+                    setBusy(true);
+                    setError("");
+                    try {
+                      await request(
+                        `/api/manufacturer/batches/${batch.id}/draft`,
+                        "DELETE",
+                      );
+                      setSelected(undefined);
+                      await list.refresh();
+                    } catch (e) {
+                      setError((e as Error).message);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                >
+                  Delete draft
+                </button>
+              )}
               <BatchCodes batch={batch} />
               <Notice error={error} />
               <div className="ad-help">
@@ -910,7 +1097,7 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
                     <p>
                       {batch.status === "active"
                         ? "Recall this batch? Its QR codes will no longer verify as genuine."
-                        : "Reactivate this batch? Approval, expiry and activation requirements will still apply."}
+                        : "Reactivate this batch? Product registration, expiry and activation requirements will still apply."}
                     </p>
                     <div className="ad-actions" style={{ marginTop: 12 }}>
                       <button
@@ -978,68 +1165,167 @@ export function PartnerBatches({ onWallet }: { onWallet: () => void }) {
   );
 }
 function BatchEditor({
+  initial,
   close,
-  done,
+  onWallet,
 }: {
+  initial?: EditorDraft;
   close: () => void;
-  done: () => Promise<void>;
+  onWallet: () => void;
 }) {
-  const { request, manufacturerBatchFeeKobo, state, user } = useStore();
-  const [search, setSearch] = useState("");
+  const { request, state, user } = useStore();
+  const [search, setSearch] = useState(initial?.data.search || "");
   const products = useAdminList<ProductRow>("/api/workspace/products", {
     search,
+    registrationStatus: "approved",
   });
-  const [product, setProduct] = useState<ProductRow>();
+  const [product, setProduct] = useState<ProductRow | undefined>(
+    initial?.data.product,
+  );
+  const [codeLevel, setCodeLevel] = useState<"batch" | "carton" | "unit">(
+    initial?.data.codeLevel || "batch",
+  );
+  const [codeType, setCodeType] = useState<"qr" | "barcode">(
+    initial?.data.codeType || "qr",
+  );
+  const [codeFormat, setCodeFormat] = useState(
+    initial?.data.codeFormat || "code128",
+  );
   const [uploadingQr, setUploadingQr] = useState(false);
-  const [source, setSource] = useState("generate");
-  const [imported, setImported] = useState<ImportedQr[]>([]);
+  const [source, setSource] = useState(initial?.data.source || "upload");
+  const [existingCodes, setExistingCodes] = useState<string[]>(
+    initial?.data.existingCodes || [],
+  );
+  const [imported, setImported] = useState<ImportedQr[]>(
+    initial?.data.imported || [],
+  );
   const [form, setForm] = useState({
     number: "",
-    quantity: "10",
+    quantity: "1",
     manufactured: "",
     expires: "",
+    cartonCount: "1",
+    unitsPerCarton: "1",
+    ...initial?.data.form,
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [draftId] = useState(() => initial?.id || crypto.randomUUID());
+  const [rawCodes, setRawCodes] = useState(initial?.data.rawCodes || "");
+  const [paymentBatch, setPaymentBatch] = useState<Batch>();
+  const autosave = useBatchDraft(draftId, {
+    product,
+    codeLevel,
+    codeType,
+    codeFormat,
+    form,
+    source,
+    imported,
+    existingCodes,
+    rawCodes,
+    search,
+  });
+  if (paymentBatch)
+    return (
+      <Modal
+        title="Batch payment"
+        subtitle="Step 2 of 2 · Review and pay"
+        onClose={close}
+      >
+        <div className="ad-help" style={{ marginBottom: 20 }}>
+          <strong>{product?.name}</strong>
+          <p>
+            {paymentBatch.number} · {paymentBatch.quantity} codes ·{" "}
+            {paymentBatch.cartonCount} cartons · {paymentBatch.unitCount} units
+          </p>
+        </div>
+        <div className="pw-editor">
+          <BatchPayment
+            batch={paymentBatch}
+            onWallet={() => {
+              close();
+              onWallet();
+            }}
+            onUpdated={async () => {}}
+          />
+        </div>
+        <button
+          className="ad-text-button"
+          style={{ marginTop: 20 }}
+          onClick={close}
+        >
+          Back to QR batches
+        </button>
+      </Modal>
+    );
   const issued = state.issuedBatches.filter(
     (item) => item.manufacturerId === user!.id,
   );
   return (
     <Modal
-      title="Create QR batch"
-      subtitle="Submit a product batch for the certifying body approval"
+      title="Create batch"
+      subtitle="Step 1 of 2 · Batch details"
       onClose={() => {
-        if (!busy && !uploadingQr) close();
+        if (!busy && !uploadingQr) {
+          if (autosave.hasContent) void autosave.save().catch(() => {});
+          close();
+        }
       }}
     >
+      <p className="ad-muted" role="status">
+        {autosave.status}
+      </p>
       <form
         className="ad-form"
         onSubmit={async (e) => {
           e.preventDefault();
           setError("");
           if (!product) {
-            setError("Choose a registered product.");
+            setError("Choose a product with verified registration.");
             return;
           }
           if (source === "upload" && !imported.length) {
-            setError("Upload at least one readable QR image.");
+            setError("Import at least one readable QR code or barcode.");
+            return;
+          }
+          if (source === "values" && !existingCodes.length) {
+            setError("Paste valid QR values or import a TXT/CSV list first.");
             return;
           }
           setBusy(true);
           try {
-            await request("/api/batches", "POST", {
+            await autosave.save();
+            const saved = await request<Batch>("/api/batches", "POST", {
+              draftId,
               productId: product.id,
               number: form.number,
               quantity:
-                source === "upload" ? imported.length : Number(form.quantity),
+                source === "upload"
+                  ? imported.length
+                  : source === "values"
+                    ? existingCodes.length
+                    : Number(form.quantity),
               manufactured: form.manufactured,
               expires: form.expires,
-              type: "qr",
+              codeLevel,
+              cartonCount: Number(form.cartonCount),
+              unitsPerCarton: Number(form.unitsPerCarton),
+              type: codeType,
+              format: codeType === "qr" ? "qrcode" : codeFormat,
+              ...(source === "values" ? { existingCodes } : {}),
               ...(source === "upload"
-                ? { qrImageIds: imported.map((item) => item.photoId) }
+                ? {
+                    codes: imported.map((item) => ({
+                      value: item.value,
+                      type: item.type || "qr",
+                      format: item.format || "qrcode",
+                      reference: item.reference,
+                    })),
+                  }
                 : {}),
             });
-            await done();
+            autosave.finish();
+            setPaymentBatch(saved);
           } catch (e) {
             setError((e as Error).message);
           } finally {
@@ -1047,149 +1333,297 @@ function BatchEditor({
           }
         }}
       >
-        <label>
-          Find a registered product
-          <input
-            type="search"
-            placeholder="Search product name…"
-            maxLength={100}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </label>
-        <Notice error={products.error} />
-        <label>
-          Product
-          <select
-            required
-            value={product?.id || ""}
-            onChange={(e) =>
-              setProduct(
-                products.items.find((item) => item.id === e.target.value),
-              )
-            }
-          >
-            <option value="">Choose a product</option>
-            {product &&
-              !products.items.some((item) => item.id === product.id) && (
-                <option value={product.id}>{product.name}</option>
-              )}
-            {products.items.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.name} · {item.unit}
-              </option>
-            ))}
-          </select>
-        </label>
-        {products.pagination}
-        <div className="ad-form-grid">
+        <fieldset
+          disabled={busy}
+          style={{
+            border: 0,
+            padding: 0,
+            margin: 0,
+            minWidth: 0,
+            display: "grid",
+            gap: 20,
+          }}
+        >
           <label>
-            Production batch number
+            Find a verified product
             <input
-              required
-              maxLength={200}
-              value={form.number}
-              onChange={(e) =>
-                setForm((prev) => ({ ...prev, number: e.target.value }))
-              }
-              list="issued-batch-numbers"
+              type="search"
+              placeholder="Search product name…"
+              maxLength={100}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
             />
-            <datalist id="issued-batch-numbers">
-              {issued.map((item) => (
-                <option key={item.id} value={item.number} />
-              ))}
-            </datalist>
           </label>
+          <Notice error={products.error} />
           <label>
-            QR source
+            Product
             <select
-              value={source}
-              disabled={busy || uploadingQr}
-              onChange={(e) => {
-                setSource(e.target.value);
-                setImported([]);
-              }}
+              required
+              value={product?.id || ""}
+              onChange={(e) =>
+                setProduct(
+                  products.items.find((item) => item.id === e.target.value),
+                )
+              }
             >
-              <option value="generate">Generate new QR codes</option>
-              <option value="upload">Upload existing QR images</option>
+              <option value="">Choose a product</option>
+              {product &&
+                !products.items.some((item) => item.id === product.id) && (
+                  <option value={product.id}>{product.name}</option>
+                )}
+              {products.items.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name} · {item.unit}
+                </option>
+              ))}
             </select>
           </label>
-          <label>
-            Manufacture date
-            <input
-              type="date"
-              required
-              value={form.manufactured}
-              onChange={(e) =>
-                setForm((prev) => ({ ...prev, manufactured: e.target.value }))
-              }
-            />
-          </label>
-          <label>
-            Expiry date
-            <input
-              type="date"
-              required
-              min={form.manufactured || undefined}
-              value={form.expires}
-              onChange={(e) =>
-                setForm((prev) => ({ ...prev, expires: e.target.value }))
-              }
-            />
-          </label>
-          {source === "generate" && (
+          {products.pagination}
+          <div className="ad-form-grid">
             <label>
-              Number of QR codes
+              Production batch number
               <input
-                type="number"
                 required
-                min={1}
-                max={5000}
-                value={form.quantity}
+                maxLength={200}
+                value={form.number}
                 onChange={(e) =>
-                  setForm((prev) => ({ ...prev, quantity: e.target.value }))
+                  setForm((prev) => ({ ...prev, number: e.target.value }))
+                }
+                list="issued-batch-numbers"
+              />
+              <datalist id="issued-batch-numbers">
+                {issued.map((item) => (
+                  <option key={item.id} value={item.number} />
+                ))}
+              </datalist>
+            </label>
+            <label>
+              Code level
+              <select
+                value={codeLevel}
+                onChange={(e) =>
+                  setCodeLevel(e.target.value as "batch" | "carton" | "unit")
+                }
+              >
+                <option value="batch">Shared across this batch</option>
+                <option value="carton">One code per carton</option>
+                {codeLevel === "unit" && (
+                  <option value="unit">Legacy item-level coding</option>
+                )}
+              </select>
+            </label>
+            <label>
+              Number of cartons
+              <input
+                required
+                type="number"
+                min={1}
+                step={1}
+                value={form.cartonCount}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, cartonCount: e.target.value }))
                 }
               />
             </label>
-          )}
-        </div>
-        {source === "upload" && (
-          <div className="pw-editor">
-            <QrImport onCodes={setImported} onBusy={setUploadingQr} />
-            <p className="ad-muted">
-              {imported.length} QR images ready for submission.
-            </p>
+            <label>
+              Units per carton
+              <input
+                required
+                type="number"
+                min={1}
+                step={1}
+                value={form.unitsPerCarton}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    unitsPerCarton: e.target.value,
+                  }))
+                }
+              />
+            </label>
+            <label>
+              Code type for pasted or generated values
+              <select
+                value={codeType}
+                onChange={(e) =>
+                  setCodeType(e.target.value as "qr" | "barcode")
+                }
+              >
+                <option value="qr">QR code</option>
+                <option value="barcode">Barcode</option>
+              </select>
+            </label>
+            {codeType === "barcode" && (
+              <label>
+                Barcode format
+                <select
+                  value={codeFormat}
+                  onChange={(e) => setCodeFormat(e.target.value)}
+                >
+                  <option value="code128">
+                    Code 128 (generated batch/carton codes)
+                  </option>
+                  {source !== "generate" && (
+                    <>
+                      <option value="ean13">EAN-13</option>
+                      <option value="ean8">EAN-8</option>
+                      <option value="upca">UPC-A</option>
+                      <option value="upce">UPC-E</option>
+                      <option value="code39">Code 39</option>
+                      <option value="datamatrix">Data Matrix</option>
+                    </>
+                  )}
+                </select>
+              </label>
+            )}
+            <label>
+              Code source
+              <select
+                value={source}
+                disabled={busy || uploadingQr}
+                onChange={(e) => {
+                  setSource(e.target.value);
+                  if (e.target.value === "generate") setCodeFormat("code128");
+                  setImported([]);
+                  setExistingCodes([]);
+                  setRawCodes("");
+                }}
+              >
+                <option value="upload">
+                  Import QR / barcode images already on packaging
+                </option>
+                <option value="values">
+                  Paste / import existing code values
+                </option>
+                <option value="generate">
+                  Generate new batch / carton codes
+                </option>
+              </select>
+            </label>
+            <label>
+              Manufacture date
+              <input
+                type="date"
+                required
+                value={form.manufactured}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, manufactured: e.target.value }))
+                }
+              />
+            </label>
+            <label>
+              Expiry date
+              <input
+                type="date"
+                required
+                min={form.manufactured || undefined}
+                value={form.expires}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, expires: e.target.value }))
+                }
+              />
+            </label>
+            {source === "generate" && codeLevel === "unit" && (
+              <label>
+                Number of QR codes
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  max={100000}
+                  value={form.quantity}
+                  onChange={(e) =>
+                    setForm((prev) => ({ ...prev, quantity: e.target.value }))
+                  }
+                />
+              </label>
+            )}
           </div>
-        )}
-        <div className="ad-help">
-          All QR codes in this batch will remain unverified until the certifying
-          body approves them.{" "}
-          {manufacturerBatchFeeKobo > 0
-            ? `Existing manufacturer activation fee: ${money(manufacturerBatchFeeKobo)}, payable after approval.`
-            : "No activation fee is configured."}{" "}
-          Standard consumer and stock verification is free.
-        </div>
-        <Notice error={error} />
-        <div className="ad-form-footer">
-          <button
-            type="button"
-            className="ad-button"
-            disabled={busy || uploadingQr}
-            onClick={close}
-          >
-            Cancel
-          </button>
-          <button
-            className="ad-button ad-primary"
-            disabled={busy || uploadingQr || !product}
-          >
-            {busy
-              ? "Submitting batch…"
-              : uploadingQr
-                ? "Uploading QR images…"
-                : "Submit batch to the certifying body"}
-          </button>
-        </div>
+          {source === "upload" && (
+            <div className="pw-editor">
+              <QrImport
+                key={source}
+                initialCodes={imported}
+                onCodes={setImported}
+                onBusy={setUploadingQr}
+              />
+              <p className="ad-muted">
+                {imported.length} decoded codes saved with this draft.
+              </p>
+              {imported.slice(0, 5).map((item) => (
+                <p
+                  key={item.value}
+                  className="ad-muted"
+                  style={{ overflowWrap: "anywhere" }}
+                >
+                  {item.value}
+                </p>
+              ))}
+            </div>
+          )}
+          {source === "values" && (
+            <ExistingQrCodes
+              initialRaw={rawCodes || existingCodes.join("\n")}
+              onRawChange={setRawCodes}
+              onCodes={setExistingCodes}
+              onBusy={setUploadingQr}
+            />
+          )}
+          {source !== "generate" && (
+            <div className="ad-help">
+              Keep the codes already printed on your packaging. Verysure
+              registers their existing values; you do not need to reprint or
+              replace them.
+            </div>
+          )}
+          <div className="ad-help">
+            {codeLevel === "batch"
+              ? "One generated code represents this entire production batch and can appear on all its cartons and units."
+              : "One generated code represents each carton; the products inside do not need individual codes."}{" "}
+            Tracking: {Number(form.cartonCount || 0).toLocaleString()} cartons ·{" "}
+            {(
+              Number(form.cartonCount || 0) * Number(form.unitsPerCarton || 0)
+            ).toLocaleString()}{" "}
+            units.
+          </div>
+          <Notice error={error} />
+          <div className="ad-form-footer">
+            <button
+              type="button"
+              className="ad-button"
+              disabled={busy || uploadingQr}
+              onClick={async () => {
+                if (autosave.hasContent) {
+                  try {
+                    await autosave.save();
+                  } catch (e) {
+                    setError((e as Error).message);
+                    return;
+                  }
+                }
+                close();
+              }}
+            >
+              Save and close
+            </button>
+            <button
+              className="ad-button ad-primary"
+              disabled={
+                busy ||
+                uploadingQr ||
+                !product ||
+                (source === "upload" && !imported.length) ||
+                (source === "values" && !existingCodes.length)
+              }
+            >
+              {busy
+                ? "Saving draft…"
+                : uploadingQr
+                  ? "Uploading QR images…"
+                  : "Next"}
+            </button>
+          </div>
+        </fieldset>
       </form>
     </Modal>
   );
@@ -1247,8 +1681,8 @@ export function PartnerCodes({
     <>
       {!embedded && (
         <PageHeading
-          title="QR codes"
-          description="Inspect your registered QR values and control individual codes. Batch approval, expiry and activation rules still apply."
+          title="Product codes"
+          description="Inspect your registered QR and barcode values and control individual codes. Product registration, expiry and activation rules still apply."
           action={
             <button
               className="ad-button"
@@ -1277,7 +1711,7 @@ export function PartnerCodes({
           <table className="ad-table">
             <thead>
               <tr>
-                <th>QR value</th>
+                <th>Code value</th>
                 <th>Code access</th>
                 <th>Action</th>
               </tr>
@@ -1299,7 +1733,7 @@ export function PartnerCodes({
                         setConfirm(false);
                       }}
                     >
-                      View QR ↗
+                      View code ↗
                     </button>
                   </td>
                 </tr>
@@ -1350,9 +1784,14 @@ export function PartnerCodes({
       )}
       {selected && (
         <div className="ad-panel ad-padded">
-          <h3>QR code preview</h3>
+          <h3>Code preview</h3>
           <div className="pw-editor" style={{ marginTop: 16 }}>
-            <QrImage value={selected.value} photo={selected.photo} />
+            <QrImage
+              value={selected.value}
+              photo={selected.photo}
+              type={selected.type}
+              format={selected.format}
+            />
           </div>
           <p className="ad-code" style={{ marginBlock: 15 }}>
             {selected.value}
@@ -1365,14 +1804,21 @@ export function PartnerCodes({
               setBusy(true);
               setError("");
               try {
-                const uri = await QRCode.toDataURL(selected.value, {
-                  width: 1000,
-                  margin: 4,
-                  errorCorrectionLevel: "M",
-                });
+                const uri =
+                  selected.type === "barcode"
+                    ? (
+                        await api<{ dataUrl: string }>(
+                          `/api/manufacturer/code-render?value=${encodeURIComponent(selected.value)}`,
+                        )
+                      ).dataUrl
+                    : await QRCode.toDataURL(selected.value, {
+                        width: 1000,
+                        margin: 4,
+                        errorCorrectionLevel: "M",
+                      });
                 const link = document.createElement("a");
                 link.href = uri;
-                link.download = "verysure-product-qr.png";
+                link.download = "verysure-product-code.png";
                 link.click();
               } catch {
                 setError("The QR image could not be generated. Try again.");
@@ -1381,7 +1827,7 @@ export function PartnerCodes({
               }
             }}
           >
-            Download QR as PNG ↗
+            Download code as PNG ↗
           </button>
           <div className="ad-help">
             {confirm ? (

@@ -1,3 +1,4 @@
+import { canonicalCodeValue } from "./product-codes.js";
 import { db, type Tx } from "./db.js";
 import { requireValue } from "./security.js";
 const MAX_BALANCE = 2_000_000_000;
@@ -50,27 +51,21 @@ export async function verifyProduct(
           },
         },
       } as const;
-      const record =
-        (await tx.productCode.findUnique({
-          where: { value: code },
-          include,
-        })) ??
-        (/^VS-[A-Z0-9-]+$/i.test(code)
-          ? await tx.productCode.findUnique({
-              where: { value: code.toUpperCase() },
-              include,
-            })
-          : null);
+      const canonical=await canonicalCodeValue(tx,code);
+      const record=canonical ? await tx.productCode.findUnique({where:{value:canonical},include}) : null;
       let verdict: "GENUINE" | "FAKE" | "UNKNOWN" = "UNKNOWN";
       let reason =
-        "This code is not registered. Authenticity cannot be confirmed.";
+        "We could not match this code to a product record. Authenticity is unconfirmed.";
       if (record) {
-        if (record.type !== "qr") {
+        if (!["qr", "barcode"].includes(record.type)) {
           reason =
-            "This is a legacy non-QR code. Ask the manufacturer for its approved QR verification code.";
+            "This code format is not supported for verification. Ask the manufacturer for a registered QR code or barcode.";
+        } else if (record.batch.product.registrationStatus !== "approved") {
+          reason =
+            "This product registration has not been verified. Authenticity cannot yet be confirmed.";
         } else if (record.batch.approvalStatus !== "approved") {
           reason =
-            "This QR batch has not been approved by its assigned regulatory body. Authenticity cannot yet be confirmed.";
+            "This batch is awaiting submission or approval. Authenticity cannot yet be confirmed.";
         } else if (record.batch.expires.getTime() + 86400000 <= Date.now()) {
           reason =
             "This production batch has expired. Do not use this product.";
@@ -110,6 +105,7 @@ export async function verifyProduct(
           verdict,
           reason,
           chargedKobo: 0,
+          productName: record?.batch.product.name,
           productId: record?.batch.productId,
           batchId: record?.batchId,
           latitude: location?.latitude,

@@ -1,3 +1,4 @@
+import { retailEquivalent } from "./product-codes.js";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { db } from "./db.js";
@@ -145,7 +146,8 @@ export async function adminRoutes(app: FastifyInstance) {
         return result(
           items.map(({ documentPhotoIds, ...item }) => ({
             ...item,
-            documents: documentPhotoIds.map(photoUrl),
+            documents:
+              req.actor.role === "admin" ? documentPhotoIds.map(photoUrl) : [],
           })),
           total,
         );
@@ -157,10 +159,10 @@ export async function adminRoutes(app: FastifyInstance) {
       `/api/${surface}/verifications`,
       { preHandler: authenticate },
       async (req) => {
-        allow(req, [surface]);
+        allow(req, ["admin"]);
         const query = page
           .extend({
-            verdict: z.enum(["GENUINE", "FAKE", "UNKNOWN"]).optional(),
+            verdict: z.enum(["GENUINE", "FAKE", "UNKNOWN", "UNCONFIRMED"]).optional(),
           })
           .parse(req.query);
         const where = {
@@ -171,7 +173,7 @@ export async function adminRoutes(app: FastifyInstance) {
                 },
               }
             : {}),
-          ...(query.verdict ? { verdict: query.verdict } : {}),
+          ...(query.verdict ? { verdict: query.verdict === "UNCONFIRMED" ? { in: ["FAKE", "UNKNOWN"] as ("FAKE" | "UNKNOWN")[] } : query.verdict } : {}),
           ...(query.search
             ? {
                 OR: [
@@ -271,9 +273,75 @@ export async function adminRoutes(app: FastifyInstance) {
           }),
           db.report.count({ where }),
         ]);
+        const linkedCodes = await db.productCode.findMany({
+          where: {
+            value: {
+              in: items
+                .flatMap((item) =>
+                  /^VS-[A-Z0-9-]+$/i.test(item.code)
+                    ? [item.code, item.code.toUpperCase()]
+                    : retailEquivalent(item.code)
+                      ? [item.code, retailEquivalent(item.code)!]
+                      : [item.code],
+                )
+                .filter(Boolean),
+            },
+            ...(surface === "monitor"
+              ? { batch: { agency: req.actor.organization || "" } }
+              : {}),
+          },
+          select: {
+            value: true,
+            type: true,
+            format: true,
+            batch: {
+              select: {
+                number: true,
+                agency: true,
+                product: {
+                  select: {
+                    name: true,
+                    regulatory: true,
+                    manufacturer: { select: { name: true } },
+                  },
+                },
+              },
+            },
+          },
+        });
+        const registrationByCode = new Map(
+          linkedCodes.map((code) => [
+            code.value,
+            {
+              number: code.batch.product.regulatory,
+              agency: code.batch.agency,
+              productName: code.batch.product.name,
+              manufacturer: code.batch.product.manufacturer.name,
+              batchNumber: code.batch.number,
+            },
+          ]),
+        );
+        for (const code of linkedCodes) {
+          const alias = retailEquivalent(code.value);
+          if (
+            alias &&
+            code.type === "barcode" &&
+            ["upca", "ean13"].includes(code.format) &&
+            !registrationByCode.has(alias)
+          )
+            registrationByCode.set(alias, registrationByCode.get(code.value)!);
+        }
         return result(
           items.map(({ createdAt, photoId, latitude, longitude, ...item }) => ({
+            registration:
+              registrationByCode.get(item.code) ??
+              (/^VS-[A-Z0-9-]+$/i.test(item.code)
+                ? registrationByCode.get(item.code.toUpperCase())
+                : undefined),
             ...item,
+            ...(surface === "monitor"
+              ? { user: { name: "Customer", email: "" } }
+              : {}),
             date: createdAt.toISOString(),
             photo: photoId ? photoUrl(photoId) : undefined,
             location:

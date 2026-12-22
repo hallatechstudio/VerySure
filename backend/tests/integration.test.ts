@@ -8,6 +8,8 @@ assert.ok(
   "Tests only run against the dedicated verysure_test database.",
 );
 process.env.NODE_ENV = "test";
+process.env.PHOTO_STORAGE = "database";
+process.env.OTP_PROVIDER = "demo";
 process.env.PAYMENT_PROVIDER = "demo";
 process.env.ALLOW_DEMO_PAYMENTS = "true";
 process.env.MANUFACTURER_BATCH_FEE_KOBO = "100000";
@@ -18,9 +20,10 @@ const { db } = await import("../src/db.js");
 const { buildApp } = await import("../src/app.js");
 const { seedDatabase } = await import("./fixtures/seed.js");
 const { hashPassword, checkPassword } = await import("../src/security.js");
-const { config } = await import("../src/config.js");
+const { config, origins } = await import("../src/config.js");
 const { bootstrapAdmin } = await import("../scripts/bootstrap-admin.js");
 const app = await buildApp({ logger: false });
+
 const tokens: Record<string, string> = {};
 const accounts = [
   "consumer",
@@ -43,9 +46,32 @@ const send = (
   app.inject({
     method,
     url,
+    // Each fixture account represents its own client network; do not aggregate
+    // the whole regression suite into the production per-IP request limit.
+    remoteAddress: `198.51.100.${10 + accounts.indexOf(account)}`,
     headers: auth(account),
     payload: payload as Record<string, unknown>,
   });
+async function submitAndApproveBatch(
+  batchId: string,
+  token: string | Record<string, string> = tokens.manufacturer,
+) {
+  const submitted = await app.inject({
+    method: "POST",
+    url: `/api/manufacturer/batches/${batchId}/submit`,
+    remoteAddress: "198.51.100.229",
+    headers:
+      typeof token === "string" ? { authorization: `Bearer ${token}` } : token,
+    payload: {},
+  });
+  assert.equal(submitted.statusCode, 200, submitted.body);
+  const reviewed = await send(
+    `/api/admin/batches/${batchId}/review`,
+    { status: "approved" },
+    "admin",
+  );
+  assert.equal(reviewed.statusCode, 200, reviewed.body);
+}
 async function uploadQr(value: string, token: string) {
   const QRCode = await import("qrcode");
   const data = await QRCode.toBuffer(value, { width: 400 });
@@ -554,6 +580,16 @@ test("manufacturer approval and ownership gates protect product/code operations"
   assert.equal((await send("/api/products", product, "foods")).statusCode, 403);
   const created = await send("/api/products", product, "manufacturer");
   assert.equal(created.statusCode, 200, created.body);
+  assert.equal(
+    (
+      await send(
+        `/api/admin/products/${created.json().id}/review`,
+        { status: "approved" },
+        "admin",
+      )
+    ).statusCode,
+    200,
+  );
   const batch = await send(
     "/api/batches",
     {
@@ -586,19 +622,19 @@ test("manufacturer approval and ownership gates protect product/code operations"
     403,
   );
   const review = await send(
-    "/api/monitor/manufacturers/204291/review",
+    "/api/admin/manufacturers/204291/review",
     { status: "approved" },
-    "monitor",
+    "admin",
   );
   assert.equal(review.statusCode, 200, review.body);
   assert.ok(review.json().approval);
-  assert.match(review.json().approval, /^NAFDAC-APP-\d{4}-\d{5}$/);
+  assert.match(review.json().approval, /^ADMIN-APP-\d{4}-\d{5}$/);
   assert.equal(
     (
       await send(
         "/api/monitor/issue-batch",
         { manufacturerId: "204291" },
-        "monitor",
+        "admin",
       )
     ).statusCode,
     200,
@@ -654,7 +690,7 @@ test("reports, manufacturer replies, notifications and admin workflow persist ac
       await send(
         `/api/reports/${id}/status`,
         { status: "investigating" },
-        "monitor",
+        "admin",
         "PATCH",
       )
     ).statusCode,
@@ -668,7 +704,7 @@ test("reports, manufacturer replies, notifications and admin workflow persist ac
       await send(
         `/api/reports/${id}/status`,
         { status: "investigating" },
-        "monitor",
+        "admin",
         "PATCH",
       )
     ).statusCode,
@@ -1167,12 +1203,12 @@ test("fresh manufacturer approval, issued batch and consumer/retailer verificati
     });
     assert.equal(passwordSetup.statusCode, 200, passwordSetup.body);
     const approved = await call(
-      monitor,
-      `/api/monitor/manufacturers/${manufacturer.id}/review`,
+      tokens.admin,
+      `/api/admin/manufacturers/${manufacturer.id}/review`,
       { status: "approved" },
     );
     assert.equal(approved.statusCode, 200, approved.body);
-    const issued = await call(monitor, "/api/monitor/issue-batch", {
+    const issued = await call(tokens.admin, "/api/monitor/issue-batch", {
       manufacturerId: manufacturer.id,
     });
     assert.equal(issued.statusCode, 200, issued.body);
@@ -1182,6 +1218,16 @@ test("fresh manufacturer approval, issued batch and consumer/retailer verificati
       productInput,
     );
     assert.equal(product.statusCode, 200, product.body);
+    assert.equal(
+      (
+        await call(
+          tokens.admin,
+          `/api/admin/products/${product.json().id}/review`,
+          { status: "approved" },
+        )
+      ).statusCode,
+      200,
+    );
     const uploaded = await uploadQr(
       "VS-WORKFLOW-WATER-0001",
       manufacturer.token,
@@ -1202,7 +1248,7 @@ test("fresh manufacturer approval, issued batch and consumer/retailer verificati
           status: "approved",
         })
       ).statusCode,
-      200,
+      410,
     );
     await db.wallet.update({
       where: { userId: manufacturer.id },
@@ -1218,6 +1264,7 @@ test("fresh manufacturer approval, issued batch and consumer/retailer verificati
       ).statusCode,
       200,
     );
+    await submitAndApproveBatch(batch.json().id, manufacturer.token);
     for (const actor of [buyer, retailer]) {
       const scan = await call(actor.token, "/api/verify", {
         code: " vs-workflow-water-0001 ",
@@ -1379,45 +1426,34 @@ test("platform logins route buyer accounts to mobile and privileged accounts to 
   );
 });
 
-test("QR batch approval is agency-scoped and cannot be bypassed by manufacturers or admins", async () => {
+test("one Admin product registration enables paid batch draft submissions", async () => {
+  const productInput = {
+    name: "One-time registration water",
+    category: "Water",
+    unit: "500 ml",
+    regulatory: "ONE-TIME-REG-001",
+  };
+  const created = await send("/api/products", productInput, "manufacturer");
+  assert.equal(created.statusCode, 200, created.body);
+  const product = created.json();
+  assert.equal(product.registrationStatus, "pending");
   const payload = {
-    productId: "sample-p1",
-    number: "APPROVAL-GATE-TEST",
+    productId: product.id,
+    number: "AUTO-BATCH-001",
     quantity: 2,
     manufactured: "2026-11-01",
-    expires: "2028-11-01",
+    expires: "2030-11-01",
     type: "qr",
   };
   assert.equal(
-    (
-      await send(
-        "/api/batches",
-        { ...payload, agency: "NAFDAC" },
-        "manufacturer",
-      )
-    ).statusCode,
-    400,
+    (await send("/api/batches", payload, "manufacturer")).statusCode,
+    409,
   );
-  const created = await send("/api/batches", payload, "manufacturer");
-  assert.equal(created.statusCode, 200, created.body);
-  const batch = created.json();
-  assert.equal(batch.agency, "NAFDAC");
-  assert.equal(batch.approvalStatus, "pending");
-  const code = await db.productCode.findFirstOrThrow({
-    where: { batchId: batch.id },
-  });
-  const scan = () =>
-    send(
-      "/api/verify",
-      { code: code.value, idempotencyKey: randomUUID() },
-      "wholesaler",
-    );
-  assert.equal((await scan()).json().verdict, "UNKNOWN");
-  for (const actor of ["manufacturer", "admin", "consumer"])
+  for (const actor of ["manufacturer", "monitor", "consumer"])
     assert.equal(
       (
         await send(
-          `/api/monitor/batches/${batch.id}/review`,
+          `/api/admin/products/${product.id}/review`,
           { status: "approved" },
           actor,
         )
@@ -1427,50 +1463,9 @@ test("QR batch approval is agency-scoped and cannot be bypassed by manufacturers
   assert.equal(
     (
       await send(
-        `/api/monitor/batches/${batch.id}/review`,
-        { status: "approved" },
-        "monitor",
-      )
-    ).statusCode,
-    200,
-  );
-  assert.equal((await scan()).json().verdict, "UNKNOWN");
-  await db.wallet.update({
-    where: { userId: "104288" },
-    data: { balanceKobo: 1000000 },
-  });
-  assert.equal(
-    (
-      await send(
-        `/api/manufacturer/batches/${batch.id}/pay`,
-        {},
-        "manufacturer",
-      )
-    ).statusCode,
-    200,
-  );
-  assert.equal((await scan()).json().verdict, "GENUINE");
-  assert.equal(
-    (
-      await send(
-        `/api/monitor/batches/${batch.id}/review`,
-        { status: "approved" },
-        "monitor",
-      )
-    ).statusCode,
-    409,
-  );
-  const rejected = await send(
-    "/api/batches",
-    { ...payload, number: "REJECTED-GATE-TEST" },
-    "manufacturer",
-  );
-  assert.equal(
-    (
-      await send(
-        `/api/monitor/batches/${rejected.json().id}/review`,
+        `/api/admin/products/${product.id}/review`,
         { status: "rejected" },
-        "monitor",
+        "admin",
       )
     ).statusCode,
     400,
@@ -1478,24 +1473,103 @@ test("QR batch approval is agency-scoped and cannot be bypassed by manufacturers
   assert.equal(
     (
       await send(
-        `/api/monitor/batches/${rejected.json().id}/review`,
-        { status: "rejected", reason: "Packaging details need correction." },
-        "monitor",
+        `/api/admin/products/${product.id}/review`,
+        { status: "rejected", reason: "Correct the registration number." },
+        "admin",
       )
     ).statusCode,
     200,
   );
-  const rejectedCode = await db.productCode.findFirstOrThrow({
-    where: { batchId: rejected.json().id },
-  });
+  assert.equal(
+    (await send("/api/batches", payload, "manufacturer")).statusCode,
+    409,
+  );
+  const resubmitted = await send(
+    `/api/products/${product.id}`,
+    { ...productInput, regulatory: "CORRECTED-REG-001" },
+    "manufacturer",
+    "PATCH",
+  );
+  assert.equal(resubmitted.statusCode, 200, resubmitted.body);
+  assert.equal(
+    (await db.product.findUniqueOrThrow({ where: { id: product.id } }))
+      .registrationStatus,
+    "pending",
+  );
+  const decisions = await Promise.all(
+    [1, 2].map(() =>
+      send(
+        `/api/admin/products/${product.id}/review`,
+        { status: "approved" },
+        "admin",
+      ),
+    ),
+  );
+  assert.deepEqual(decisions.map((r) => r.statusCode).sort(), [200, 409]);
+  const results = await Promise.all(
+    [1, 2].map((n) =>
+      send(
+        "/api/batches",
+        { ...payload, number: `AUTO-BATCH-${n}` },
+        "manufacturer",
+      ),
+    ),
+  );
+  for (const result of results) {
+    assert.equal(result.statusCode, 200, result.body);
+    const batch = result.json();
+    assert.equal(batch.approvalStatus, "pending");
+    assert.equal(batch.reviewedBy, null);
+    assert.equal(batch.reviewedAt, null);
+    assert.equal(
+      (
+        await send(
+          `/api/monitor/batches/${batch.id}/review`,
+          { status: "approved" },
+          "monitor",
+        )
+      ).statusCode,
+      410,
+    );
+    const code = await db.productCode.findFirstOrThrow({
+      where: { batchId: batch.id },
+    });
+    const scan = () =>
+      send("/api/verify", { code: code.value, idempotencyKey: randomUUID() });
+    assert.equal((await scan()).json().verdict, "UNKNOWN");
+    await db.wallet.update({
+      where: { userId: "104288" },
+      data: { balanceKobo: 1000000 },
+    });
+    assert.equal(
+      (
+        await send(
+          `/api/manufacturer/batches/${batch.id}/pay`,
+          {},
+          "manufacturer",
+        )
+      ).statusCode,
+      200,
+    );
+    await submitAndApproveBatch(batch.id);
+    assert.equal((await scan()).json().verdict, "GENUINE");
+  }
   assert.equal(
     (
-      await send("/api/verify", {
-        code: rejectedCode.value,
-        idempotencyKey: randomUUID(),
-      })
-    ).json().verdict,
-    "UNKNOWN",
+      await send(
+        `/api/products/${product.id}`,
+        productInput,
+        "manufacturer",
+        "PATCH",
+      )
+    ).statusCode,
+    409,
+  );
+  assert.equal(
+    await db.auditLog.count({
+      where: { targetId: product.id, action: "product.registration.review" },
+    }),
+    2,
   );
 });
 
@@ -1528,7 +1602,7 @@ test("existing QR images are decoded, stored and approved with case-sensitive UR
         "monitor",
       )
     ).statusCode,
-    200,
+    410,
   );
   await db.wallet.update({
     where: { userId: "104288" },
@@ -1544,6 +1618,7 @@ test("existing QR images are decoded, stored and approved with case-sensitive UR
     ).statusCode,
     200,
   );
+  await submitAndApproveBatch(batch.json().id);
   const result = await send("/api/verify", {
     code: value,
     idempotencyKey: randomUUID(),
@@ -1563,7 +1638,7 @@ test("existing QR images are decoded, stored and approved with case-sensitive UR
     code: "6151234567891",
     idempotencyKey: randomUUID(),
   });
-  assert.equal(legacy.json().verdict, "UNKNOWN");
+  assert.equal(legacy.json().verdict, "GENUINE");
 });
 
 test("unregistered certifying body cannot register, be provisioned, sign in or use an old session", async () => {
@@ -1651,7 +1726,7 @@ test("manufacturer activation charges the quoted fee once and keeps buyer verifi
   const batch = created.json();
   assert.equal(batch.activationFeeKobo, 100000);
   const payPath = `/api/manufacturer/batches/${batch.id}/pay`;
-  assert.equal((await send(payPath, {}, "manufacturer")).statusCode, 409);
+  assert.equal(batch.approvalStatus, "pending");
   assert.equal(
     (
       await send(
@@ -1660,7 +1735,7 @@ test("manufacturer activation charges the quoted fee once and keeps buyer verifi
         "monitor",
       )
     ).statusCode,
-    200,
+    410,
   );
   for (const account of ["consumer", "wholesaler", "monitor", "admin"])
     assert.equal((await send(payPath, {}, account)).statusCode, 403);
@@ -1720,6 +1795,7 @@ test("manufacturer activation charges the quoted fee once and keeps buyer verifi
     assert.ok(
       (await db.batch.findUniqueOrThrow({ where: { id: batch.id } })).paidAt,
     );
+    await submitAndApproveBatch(batch.id);
     const result = await scan();
     assert.equal(result.json().verdict, "GENUINE");
     assert.equal(result.json().chargedKobo, 0);
@@ -1889,7 +1965,7 @@ test("web company evidence, rejection/resubmission, product management, QR revie
   });
   assert.equal(response.statusCode, 200, response.body);
   const pending = (
-    await app.inject({ url: "/api/state", headers: officer })
+    await app.inject({ url: "/api/state", headers: administrator })
   ).json();
   const application = pending.manufacturers.find(
     (item: any) => item.id === manufacturerId,
@@ -1902,9 +1978,9 @@ test("web company evidence, rejection/resubmission, product management, QR revie
     200,
   );
   response = await call(
-    `/api/monitor/manufacturers/${manufacturerId}/review`,
+    `/api/admin/manufacturers/${manufacturerId}/review`,
     { status: "rejected", reason: "Correct company name" },
-    officer,
+    administrator,
   );
   assert.equal(response.statusCode, 200, response.body);
   assert.equal(
@@ -1919,9 +1995,9 @@ test("web company evidence, rejection/resubmission, product management, QR revie
   });
   assert.equal(response.statusCode, 200, response.body);
   response = await call(
-    `/api/monitor/manufacturers/${manufacturerId}/review`,
+    `/api/admin/manufacturers/${manufacturerId}/review`,
     { status: "approved" },
-    officer,
+    administrator,
   );
   assert.equal(response.statusCode, 200, response.body);
   assert.equal(
@@ -1986,6 +2062,16 @@ test("web company evidence, rejection/resubmission, product management, QR revie
       .statusCode,
     200,
   );
+  assert.equal(
+    (
+      await call(
+        `/api/admin/products/${product.id}/review`,
+        { status: "approved" },
+        administrator,
+      )
+    ).statusCode,
+    200,
+  );
   response = await call("/api/batches", {
     productId: product.id,
     number: "WEB-WORKFLOW-BATCH",
@@ -2000,6 +2086,7 @@ test("web company evidence, rejection/resubmission, product management, QR revie
     where: { id: batch.id },
     data: { activationFeeKobo: 0 },
   });
+  await submitAndApproveBatch(batch.id, owner);
   const code = await db.productCode.findFirstOrThrow({
     where: { batchId: batch.id },
   });
@@ -2007,7 +2094,7 @@ test("web company evidence, rejection/resubmission, product management, QR revie
     code: code.value,
     idempotencyKey: randomUUID(),
   });
-  assert.equal(response.json().verdict, "UNKNOWN");
+  assert.equal(response.json().verdict, "GENUINE");
   assert.equal(
     (await call(`/api/products/${product.id}`, details, owner, "PATCH"))
       .statusCode,
@@ -2033,7 +2120,7 @@ test("web company evidence, rejection/resubmission, product management, QR revie
     { status: "approved" },
     officer,
   );
-  assert.equal(response.statusCode, 200, response.body);
+  assert.equal(response.statusCode, 410, response.body);
   for (const role of ["consumer", "retailer", "wholesaler"]) {
     const login = await app.inject({
       method: "POST",
@@ -2080,7 +2167,7 @@ test("web company evidence, rejection/resubmission, product management, QR revie
   assert.equal(response.statusCode, 200, response.body);
   const reportId = response.json().id;
   const inbox = (
-    await app.inject({ url: "/api/state", headers: officer })
+    await app.inject({ url: "/api/state", headers: administrator })
   ).json();
   assert.ok(inbox.reports.find((item: any) => item.id === reportId).photo);
   response = await call(
@@ -2090,14 +2177,14 @@ test("web company evidence, rejection/resubmission, product management, QR revie
       note: "Internal evidence assessment",
       assignedToId: "104289",
     },
-    officer,
+    administrator,
     "PATCH",
   );
   assert.equal(response.statusCode, 200, response.body);
   const privateHistory = (
     await app.inject({
       url: `/api/reports/${reportId}/history`,
-      headers: officer,
+      headers: administrator,
     })
   ).json();
   assert.equal(privateHistory.items[0].note, "Internal evidence assessment");
@@ -2123,7 +2210,7 @@ test("web company evidence, rejection/resubmission, product management, QR revie
       await call(
         `/api/reports/${reportId}/status`,
         { status: "investigating", assignedToId: "104286" },
-        officer,
+        administrator,
         "PATCH",
       )
     ).statusCode,
@@ -2134,7 +2221,7 @@ test("web company evidence, rejection/resubmission, product management, QR revie
       await call(
         `/api/reports/${reportId}/status`,
         { status: "resolved" },
-        officer,
+        administrator,
         "PATCH",
       )
     ).statusCode,
@@ -2149,7 +2236,7 @@ test("web company evidence, rejection/resubmission, product management, QR revie
           expectedStatus: "investigating",
           note: "Stale update must not reopen the case",
         },
-        officer,
+        administrator,
         "PATCH",
       )
     ).statusCode,
@@ -2479,9 +2566,9 @@ test("Admin screens provision a real officer and connect company review, scans, 
   assert.equal(
     (
       await command(
-        `/api/monitor/manufacturers/${companyId!}/review`,
+        `/api/admin/manufacturers/${companyId!}/review`,
         { status: "approved" },
-        officer,
+        admin,
       )
     ).statusCode,
     200,
@@ -2500,6 +2587,16 @@ test("Admin screens provision a real officer and connect company review, scans, 
     company!,
   );
   assert.equal(product.statusCode, 200, product.body);
+  assert.equal(
+    (
+      await command(
+        `/api/admin/products/${product.json().id}/review`,
+        { status: "approved" },
+        admin,
+      )
+    ).statusCode,
+    200,
+  );
   const batch = await command(
     "/api/batches",
     {
@@ -2525,8 +2622,9 @@ test("Admin screens provision a real officer and connect company review, scans, 
         officer,
       )
     ).statusCode,
-    200,
+    410,
   );
+  await submitAndApproveBatch(batch.json().id, company!);
   const code = await db.productCode.findFirstOrThrow({
     where: { batchId: batch.json().id },
   });
@@ -2686,7 +2784,7 @@ test("NAFDAC first login requires password setup, blocks workspace access and re
   assert.deepEqual(before.json().reports, []);
   for (const url of [
     "/api/history",
-    "/api/analytics",
+    "/api/workspace/products",
     "/api/reports/assignees",
     "/api/workspace/overview",
     "/api/workspace/products",
@@ -2735,7 +2833,8 @@ test("NAFDAC first login requires password setup, blocks workspace access and re
     false,
   );
   assert.equal(
-    (await app.inject({ url: "/api/analytics", headers: first })).statusCode,
+    (await app.inject({ url: "/api/workspace/products", headers: first }))
+      .statusCode,
     200,
   );
   assert.equal((await login(initial)).statusCode, 401);
@@ -2901,7 +3000,6 @@ test("partner dashboards use paginated, role-scoped records and database totals"
     "/api/workspace/batches",
     "/api/monitor/manufacturers",
     "/api/monitor/reports",
-    "/api/monitor/verifications",
     "/api/manufacturer/messages",
   ]) {
     assert.equal(
@@ -2910,11 +3008,7 @@ test("partner dashboards use paginated, role-scoped records and database totals"
       path,
     );
   }
-  for (const path of [
-    "/api/monitor/manufacturers",
-    "/api/monitor/reports",
-    "/api/monitor/verifications",
-  ]) {
+  for (const path of ["/api/monitor/manufacturers", "/api/monitor/reports"]) {
     assert.equal(
       (await app.inject({ url: path, headers: auth("manufacturer") }))
         .statusCode,
@@ -3022,6 +3116,16 @@ test("native consumer and retailer journeys connect free scans, evidence, report
     "manufacturer",
   );
   assert.equal(product.statusCode, 200, product.body);
+  assert.equal(
+    (
+      await send(
+        `/api/admin/products/${product.json().id}/review`,
+        { status: "approved" },
+        "admin",
+      )
+    ).statusCode,
+    200,
+  );
   const qrValue = `https://labels.example.test/mobile/${stamp}/${"x".repeat(160)}`;
   const image = await uploadQr(qrValue, tokens.manufacturer);
   const batch = await send(
@@ -3046,7 +3150,7 @@ test("native consumer and retailer journeys connect free scans, evidence, report
         "monitor",
       )
     ).statusCode,
-    200,
+    410,
   );
   // Only isolated fixture funds exercise the existing activation requirement.
   await db.wallet.update({
@@ -3063,6 +3167,7 @@ test("native consumer and retailer journeys connect free scans, evidence, report
     ).statusCode,
     200,
   );
+  await submitAndApproveBatch(batch.json().id);
   const actors: { id: string; headers: Record<string, string> }[] = [];
   const nativeApp = await buildApp({ logger: false });
   try {
@@ -3233,7 +3338,7 @@ test("native consumer and retailer journeys connect free scans, evidence, report
               note: "Private investigator findings",
               assignedToId: "104289",
             },
-            "monitor",
+            "admin",
             "PATCH",
           )
         ).statusCode,
@@ -3938,7 +4043,7 @@ test("SON and added certifying bodies support scoped registration, approvals, re
     assert.equal(
       (await call(`/api/photos/${document.id}/link`, undefined, son))
         .statusCode,
-      200,
+      404,
     );
     assert.equal(
       (
@@ -3964,7 +4069,7 @@ test("SON and added certifying bodies support scoped registration, approvals, re
     assert.equal(
       (
         await call(
-          `/api/monitor/manufacturers/${makerId}/review`,
+          `/api/admin/manufacturers/${makerId}/review`,
           { status: "approved" },
           auth("monitor"),
         )
@@ -3974,9 +4079,9 @@ test("SON and added certifying bodies support scoped registration, approvals, re
     assert.equal(
       (
         await call(
-          `/api/monitor/manufacturers/${makerId}/review`,
+          `/api/admin/manufacturers/${makerId}/review`,
           { status: "approved" },
-          son,
+          auth("admin"),
         )
       ).statusCode,
       200,
@@ -3992,6 +4097,26 @@ test("SON and added certifying bodies support scoped registration, approvals, re
       maker,
     );
     assert.equal(product.statusCode, 200, product.body);
+    assert.equal(
+      (
+        await call(
+          `/api/admin/products/${product.json().id}/review`,
+          { status: "approved" },
+          auth("monitor"),
+        )
+      ).statusCode,
+      403,
+    );
+    assert.equal(
+      (
+        await call(
+          `/api/admin/products/${product.json().id}/review`,
+          { status: "approved" },
+          auth("admin"),
+        )
+      ).statusCode,
+      200,
+    );
     const batch = await call(
       "/api/batches",
       {
@@ -4014,7 +4139,7 @@ test("SON and added certifying bodies support scoped registration, approvals, re
           auth("monitor"),
         )
       ).statusCode,
-      403,
+      410,
     );
     assert.equal(
       (
@@ -4024,7 +4149,7 @@ test("SON and added certifying bodies support scoped registration, approvals, re
           son,
         )
       ).statusCode,
-      200,
+      410,
     );
     assert.equal(
       (
@@ -4058,6 +4183,11 @@ test("SON and added certifying bodies support scoped registration, approvals, re
     assert.equal(report.statusCode, 200, report.body);
     assert.equal(report.json().agency, "SON");
     const reportId = report.json().id;
+    const sonReports = await call("/api/monitor/reports", undefined, son);
+    const sonCase = sonReports.json().items.find((item: any) => item.id === reportId);
+    assert.equal(sonCase.registration.number, "SON TEST");
+    assert.equal(sonCase.registration.agency, "SON");
+    assert.equal(sonCase.date, new Date(report.json().createdAt).toISOString());
     assert.equal(
       (await call(`/api/photos/${evidence.id}/link`, undefined, son))
         .statusCode,
@@ -4102,22 +4232,22 @@ test("SON and added certifying bodies support scoped registration, approvals, re
           "PATCH",
         )
       ).statusCode,
-      404,
+      403,
     );
     assert.equal(
       (
         await call(
           `/api/reports/${reportId}/status`,
           { status: "resolved", note: "SON inspection completed" },
-          son,
+          auth("admin"),
           "PATCH",
         )
       ).statusCode,
       200,
     );
     assert.equal(
-      (await call("/api/analytics", undefined, son)).json().scope,
-      "SON",
+      (await call("/api/analytics", undefined, son)).statusCode,
+      403,
     );
     const nafState = (
       await call("/api/state", undefined, auth("monitor"))
@@ -4522,6 +4652,10 @@ test("manufacturer-only funding and consumer/retailer-only optional services are
 });
 
 test("customer subscriptions verify payments once, restrict access and match manufacturer declarations", async () => {
+  await db.user.update({
+    where: { id: "104286" },
+    data: { serviceTrialUsed: 3 },
+  });
   const original = { ...config };
   Object.assign(config, {
     PAYMENT_PROVIDER: "paystack",
@@ -4648,6 +4782,7 @@ test("customer subscriptions verify payments once, restrict access and match man
       data: {
         manufacturerId: "104288",
         name: "Subscription fixture",
+        registrationStatus: "approved",
         category: "Food",
         description: "Test only",
         unit: "pack",
@@ -4720,5 +4855,1504 @@ test("customer subscriptions verify payments once, restrict access and match man
   } finally {
     fetchMock.mock.restore();
     Object.assign(config, original);
+  }
+});
+
+test("registration edits require Admin recheck and zero-fee imported batches still need Admin review", async () => {
+  const details = {
+    name: "Revision check product",
+    regulatory: "REVISION-001",
+    category: "Food",
+    unit: "1 pack",
+  };
+  const response = await send("/api/products", details, "manufacturer");
+  assert.equal(response.statusCode, 200, response.body);
+  const product = response.json();
+  assert.equal(
+    (
+      await send(
+        `/api/admin/products/${product.id}/review`,
+        { status: "approved" },
+        "admin",
+      )
+    ).statusCode,
+    200,
+  );
+  const edited = await send(
+    `/api/products/${product.id}`,
+    { ...details, regulatory: "REVISION-002" },
+    "manufacturer",
+    "PATCH",
+  );
+  assert.equal(edited.statusCode, 200, edited.body);
+  const afterEdit = await db.product.findUniqueOrThrow({
+    where: { id: product.id },
+  });
+  assert.equal(afterEdit.registrationStatus, "pending");
+  assert.equal(afterEdit.registrationReviewedAt, null);
+  const input = {
+    productId: product.id,
+    number: "REVISION-IMPORT-BATCH",
+    quantity: 1,
+    manufactured: "2026-01-01",
+    expires: "2030-01-01",
+  };
+  assert.equal(
+    (await send("/api/batches", input, "manufacturer")).statusCode,
+    409,
+  );
+  assert.equal(
+    (
+      await send(
+        `/api/admin/products/${product.id}/review`,
+        { status: "approved" },
+        "admin",
+      )
+    ).statusCode,
+    200,
+  );
+  const oldFee = config.MANUFACTURER_BATCH_FEE_KOBO;
+  config.MANUFACTURER_BATCH_FEE_KOBO = 0;
+  try {
+    const image = await uploadQr(
+      `https://labels.example.test/revision/${randomUUID()}`,
+      tokens.manufacturer,
+    );
+    const batch = await send(
+      "/api/batches",
+      { ...input, qrImageIds: [image.photoId] },
+      "manufacturer",
+    );
+    assert.equal(batch.statusCode, 200, batch.body);
+    assert.equal(batch.json().approvalStatus, "pending");
+    assert.ok(batch.json().paidAt);
+    await submitAndApproveBatch(batch.json().id);
+    for (const role of ["consumer", "retailer", "wholesaler"]) {
+      const scan = await send(
+        "/api/verify",
+        { code: image.value, idempotencyKey: randomUUID() },
+        role,
+      );
+      assert.equal(scan.statusCode, 200, scan.body);
+      assert.equal(scan.json().verdict, "GENUINE");
+      assert.equal(scan.json().chargedKobo, 0);
+    }
+    await db.productCode.update({
+      where: { value: image.value },
+      data: { blocked: true },
+    });
+    assert.equal(
+      (
+        await send("/api/verify", {
+          code: image.value,
+          idempotencyKey: randomUUID(),
+        })
+      ).json().verdict,
+      "FAKE",
+    );
+    await db.productCode.update({
+      where: { value: image.value },
+      data: { blocked: false },
+    });
+    await db.batch.update({
+      where: { id: batch.json().id },
+      data: { status: "recalled" },
+    });
+    assert.equal(
+      (
+        await send("/api/verify", {
+          code: image.value,
+          idempotencyKey: randomUUID(),
+        })
+      ).json().verdict,
+      "FAKE",
+    );
+  } finally {
+    config.MANUFACTURER_BATCH_FEE_KOBO = oldFee;
+  }
+});
+
+test("product registration does not auto-approve pending, rejected or recalled batches", async () => {
+  const product = await db.product.create({
+    data: {
+      manufacturerId: "104288",
+      name: "Legacy registration fixture",
+      category: "Food",
+      description: "Test only",
+      unit: "pack",
+      regulatory: "LEGACY-REG-001",
+    },
+  });
+  const make = (
+    id: string,
+    approvalStatus: "pending" | "rejected",
+    status: "active" | "recalled",
+  ) =>
+    db.batch.create({
+      data: {
+        id,
+        productId: product.id,
+        number: id,
+        quantity: 1,
+        manufactured: new Date("2026-01-01"),
+        expires: new Date("2030-01-01"),
+        activationFeeKobo: 0,
+        approvalStatus,
+        status,
+        codes: {
+          create: {
+            value: id + "-code",
+            type: "qr",
+            blocked: status === "recalled",
+          },
+        },
+      },
+    });
+  const pending = await make("legacy-pending-one-time", "pending", "active");
+  const rejected = await make("legacy-rejected-one-time", "rejected", "active");
+  const recalled = await make(
+    "legacy-recalled-one-time",
+    "pending",
+    "recalled",
+  );
+  assert.equal(
+    (
+      await send(
+        `/api/manufacturer/batches/${pending.id}/pay`,
+        {},
+        "manufacturer",
+      )
+    ).statusCode,
+    409,
+  );
+  assert.equal(
+    (
+      await send(
+        `/api/admin/products/${product.id}/review`,
+        { status: "approved" },
+        "admin",
+      )
+    ).statusCode,
+    200,
+  );
+  assert.equal(
+    (await db.batch.findUniqueOrThrow({ where: { id: pending.id } }))
+      .approvalStatus,
+    "pending",
+  );
+  assert.equal(
+    (await db.batch.findUniqueOrThrow({ where: { id: rejected.id } }))
+      .approvalStatus,
+    "rejected",
+  );
+  assert.equal(
+    (await db.batch.findUniqueOrThrow({ where: { id: recalled.id } })).status,
+    "recalled",
+  );
+  assert.equal(
+    (
+      await db.productCode.findUniqueOrThrow({
+        where: { value: recalled.id + "-code" },
+      })
+    ).blocked,
+    true,
+  );
+  assert.equal(
+    (
+      await send(
+        `/api/manufacturer/batches/${rejected.id}/pay`,
+        {},
+        "manufacturer",
+      )
+    ).statusCode,
+    409,
+  );
+  assert.equal(
+    (
+      await send(
+        `/api/manufacturer/batches/${recalled.id}/pay`,
+        {},
+        "manufacturer",
+      )
+    ).statusCode,
+    409,
+  );
+  assert.equal(
+    (
+      await send("/api/verify", {
+        code: pending.id + "-code",
+        idempotencyKey: randomUUID(),
+      })
+    ).json().verdict,
+    "UNKNOWN",
+  );
+});
+
+test("existing printed QR values register unchanged and scan without replacement labels", async () => {
+  // Give this scenario its own client IP so unrelated scenarios do not exhaust
+  // the production rate limiter before the import journey is exercised.
+  const send = (url: string, payload: unknown, account = "consumer") =>
+    app.inject({
+      method: "POST",
+      url,
+      remoteAddress: "198.51.100.120",
+      headers: auth(account),
+      payload: payload as Record<string, unknown>,
+    });
+
+  const values = [
+    "0000000123456789",
+    "https://labels.example.test/Existing/AbC?lot=old&unit=01",
+    " BRAND-X-0007 ",
+  ];
+  const input = {
+    productId: "sample-p1",
+    number: "PREPRINTED-QR-VALUES",
+    quantity: values.length,
+    manufactured: "2026-01-01",
+    expires: "2030-01-01",
+    existingCodes: values,
+  };
+  const created = await send("/api/batches", input, "manufacturer");
+  assert.equal(created.statusCode, 200, created.body);
+  const batch = created.json();
+  assert.equal(batch.approvalStatus, "pending");
+  const stored = await db.productCode.findMany({
+    where: { batchId: batch.id },
+  });
+  assert.deepEqual(stored.map((c) => c.value).sort(), [...values].sort());
+  assert.ok(stored.every((c) => c.type === "qr" && c.photoId === null));
+  assert.equal(
+    (
+      await send("/api/verify", {
+        code: values[0],
+        idempotencyKey: randomUUID(),
+      })
+    ).json().verdict,
+    "UNKNOWN",
+  );
+  await db.wallet.update({
+    where: { userId: "104288" },
+    data: { balanceKobo: 1000000 },
+  });
+  assert.equal(
+    (
+      await send(
+        `/api/manufacturer/batches/${batch.id}/pay`,
+        {},
+        "manufacturer",
+      )
+    ).statusCode,
+    200,
+  );
+  await submitAndApproveBatch(batch.id);
+  for (const role of ["consumer", "retailer", "wholesaler"])
+    for (const code of values) {
+      const scanned = await send(
+        "/api/verify",
+        { code, idempotencyKey: randomUUID() },
+        role,
+      );
+      assert.equal(scanned.statusCode, 200, scanned.body);
+      assert.equal(scanned.json().verdict, "GENUINE");
+      assert.equal(scanned.json().code, code);
+      assert.equal(scanned.json().chargedKobo, 0);
+    }
+  assert.equal(
+    (
+      await send("/api/verify", {
+        code: values[1].toLowerCase(),
+        idempotencyKey: randomUUID(),
+      })
+    ).json().verdict,
+    "UNKNOWN",
+  );
+  const before = await db.batch.count();
+  for (const invalid of [
+    {
+      ...input,
+      number: "PREPRINTED-DUPLICATES",
+      quantity: 2,
+      existingCodes: ["duplicate-new", "duplicate-new"],
+    },
+    { ...input, number: "PREPRINTED-MISMATCH", quantity: 1 },
+    { ...input, number: "PREPRINTED-EMPTY", existingCodes: [] },
+    { ...input, number: "PREPRINTED-TWO-SOURCES", qrImageIds: [randomUUID()] },
+    {
+      ...input,
+      number: "PREPRINTED-NUMBER",
+      quantity: 1,
+      existingCodes: [123456],
+    },
+    {
+      ...input,
+      number: "PREPRINTED-CONTROL",
+      quantity: 1,
+      existingCodes: ["bad\ncode"],
+    },
+  ])
+    assert.equal(
+      (await send("/api/batches", invalid, "manufacturer")).statusCode,
+      400,
+    );
+  assert.equal(await db.batch.count(), before);
+  const conflict = await send(
+    "/api/batches",
+    {
+      ...input,
+      number: "PREPRINTED-CONFLICT",
+      quantity: 2,
+      existingCodes: [values[0], "must-not-create-on-conflict"],
+    },
+    "manufacturer",
+  );
+  assert.equal(conflict.statusCode, 409, conflict.body);
+  assert.equal(
+    await db.productCode.count({
+      where: { value: "must-not-create-on-conflict" },
+    }),
+    0,
+  );
+  assert.equal(await db.batch.count(), before);
+  assert.equal(
+    (await db.productCode.findUniqueOrThrow({ where: { value: values[0] } }))
+      .batchId,
+    batch.id,
+  );
+  const contested = "PREPRINTED-RACE-" + randomUUID();
+  const raced = await Promise.all(
+    [1, 2].map((n) =>
+      send(
+        "/api/batches",
+        {
+          ...input,
+          number: `PREPRINTED-RACE-${n}`,
+          quantity: 1,
+          existingCodes: [contested],
+        },
+        "manufacturer",
+      ),
+    ),
+  );
+  assert.deepEqual(raced.map((r) => r.statusCode).sort(), [200, 409]);
+  assert.equal(await db.productCode.count({ where: { value: contested } }), 1);
+  const report = await send("/api/reports", {
+    product: "Preprinted QR product",
+    code: values[2],
+    description: "The label appears damaged; please investigate.",
+  });
+  assert.equal(report.statusCode, 200, report.body);
+  assert.equal(
+    (await db.report.findUniqueOrThrow({ where: { id: report.json().id } }))
+      .code,
+    values[2],
+  );
+  const audit = await db.auditLog.findFirstOrThrow({
+    where: { targetId: batch.id, action: "batch.create" },
+  });
+  assert.equal(
+    (audit.details as { codeSource: string }).codeSource,
+    "existing-values",
+  );
+});
+
+test("mobile report history searches and filters 23 own reports across compact pages", async () => {
+  const stamp = randomUUID();
+  const statuses = ["open", "investigating", "resolved"] as const;
+  await db.report.createMany({
+    data: Array.from({ length: 23 }, (_, i) => ({
+      userId: "104286",
+      product: `Compact-${stamp} product ${i}`,
+      code: `COMPACT-${stamp}-${i}`,
+      description: `Unique detail phrase ${i}; investigate this packaging.`,
+      status: statuses[i % 3],
+      createdAt: new Date(Date.UTC(2026, 11, 1, 0, 0, i)),
+    })),
+  });
+  await db.report.create({
+    data: {
+      userId: "104287",
+      product: `Compact-${stamp} private retailer report`,
+      code: "PRIVATE-OTHER-USER",
+      description: "This report must not appear in another user's report list.",
+    },
+  });
+  const get = (query: string) =>
+    app.inject({
+      url: `/api/mobile/reports?${query}`,
+      headers: auth("consumer"),
+      remoteAddress: "198.51.100.121",
+    });
+  const params = new URLSearchParams({ search: `Compact-${stamp}` });
+  const first = await get(String(params));
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(first.json().total, 23);
+  assert.equal(first.json().items.length, 10);
+  assert.ok(first.json().nextCursor);
+  assert.ok(
+    first
+      .json()
+      .items.every(
+        (item: { userId: string; assignedToId?: string }) =>
+          item.userId === "104286" && item.assignedToId === undefined,
+      ),
+  );
+  params.set("cursor", first.json().nextCursor);
+  const second = await get(String(params));
+  assert.equal(second.json().total, 23);
+  assert.equal(second.json().items.length, 10);
+  params.set("cursor", second.json().nextCursor);
+  const third = await get(String(params));
+  assert.equal(third.json().items.length, 3);
+  assert.equal(third.json().nextCursor, null);
+  assert.equal(
+    new Set(
+      [
+        ...first.json().items,
+        ...second.json().items,
+        ...third.json().items,
+      ].map((item) => item.id),
+    ).size,
+    23,
+  );
+  params.delete("cursor");
+  for (const [status, expected] of [
+    ["open", 8],
+    ["investigating", 8],
+    ["resolved", 7],
+  ] as const) {
+    params.set("status", status);
+    const filtered = await get(String(params));
+    assert.equal(filtered.statusCode, 200, filtered.body);
+    assert.equal(filtered.json().total, expected);
+    assert.ok(
+      filtered
+        .json()
+        .items.every((item: { status: string }) => item.status === status),
+    );
+  }
+  params.delete("status");
+  params.set("search", `COMPACT-${stamp}-21`);
+  assert.equal((await get(String(params))).json().total, 1);
+  params.set("search", "Unique detail phrase 17");
+  assert.equal((await get(String(params))).json().total, 1);
+  params.set("search", `no-match-${stamp}`);
+  const empty = await get(String(params));
+  assert.equal(empty.json().total, 0);
+  assert.deepEqual(empty.json().items, []);
+  assert.equal((await get("status=invalid")).statusCode, 400);
+  assert.equal((await get("limit=51")).statusCode, 400);
+});
+
+test("SMTP signup delivers private codes for mobile buyers and web manufacturers", async () => {
+  const nodemailer = (await import("nodemailer")).default;
+  const original = { ...config };
+  Object.assign(config, {
+    OTP_PROVIDER: "smtp",
+    SMTP_HOST: "smtp.example.test",
+    SMTP_PORT: 465,
+    SMTP_USER: "sender@example.test",
+    SMTP_PASS: "automated-test-only",
+    MAIL_FROM: "Verysure <sender@example.test>",
+  });
+  let code = "";
+  let recipient = "";
+  let reject = false;
+  let closed = 0;
+  const transport = mock.method(
+    nodemailer,
+    "createTransport",
+    () =>
+      ({
+        async sendMail(message: { to: string; text: string; html: string }) {
+          if (reject) throw new Error("Simulated delivery failure");
+          recipient = message.to;
+          code = message.text.match(/\b\d{6}\b/)![0];
+          assert.ok(message.html.includes(code));
+          return { accepted: [message.to] };
+        },
+        close() {
+          closed += 1;
+        },
+      }) as never,
+  );
+  try {
+    const stamp = randomUUID();
+    for (const [index, role] of (
+      ["consumer", "retailer", "manufacturer"] as const
+    ).entries()) {
+      const surface = role === "manufacturer" ? "dashboard" : "mobile";
+      const headers = {
+        "x-app-surface": surface,
+        ...(surface === "mobile"
+          ? { "x-client-type": "native" }
+          : { origin: "http://localhost:8081" }),
+      };
+      const email = `smtp-${role}-${stamp}@example.test`;
+      const payload = {
+        name: `SMTP ${role}`,
+        email,
+        phone: `0809555000${index}`,
+        password: "Smtp-signup-password-2026",
+        address: "Signup test address",
+        role,
+        ...(role !== "consumer" ? { company: `SMTP ${role}` } : {}),
+        ...(role === "manufacturer"
+          ? { rc: "RC-SMTP", category: "Food & beverages", agency: "NAFDAC" }
+          : {}),
+      };
+      const requested = await app.inject({
+        method: "POST",
+        url: "/api/auth/request-code",
+        remoteAddress: `198.51.100.${210 + index}`,
+        headers,
+        payload,
+      });
+      assert.equal(requested.statusCode, 200, requested.body);
+      assert.equal(requested.json().demoCode, undefined);
+      assert.equal(recipient, email);
+      assert.equal(await db.user.findUnique({ where: { email } }), null);
+      const activated = await app.inject({
+        method: "POST",
+        url: "/api/auth/register",
+        remoteAddress: `198.51.100.${210 + index}`,
+        headers,
+        payload: { challengeId: requested.json().challengeId, code },
+      });
+      assert.equal(activated.statusCode, 200, activated.body);
+      assert.equal(
+        (await db.user.findUniqueOrThrow({ where: { email } })).role,
+        role,
+      );
+    }
+    reject = true;
+    const email = `smtp-failure-${stamp}@example.test`;
+    const failed = await app.inject({
+      method: "POST",
+      url: "/api/auth/request-code",
+      remoteAddress: "198.51.100.219",
+      headers: { "x-app-surface": "mobile", "x-client-type": "native" },
+      payload: {
+        name: "Delivery failure",
+        email,
+        phone: "08095550009",
+        password: "Smtp-signup-password-2026",
+        address: "Signup test address",
+        role: "consumer",
+      },
+    });
+    assert.equal(failed.statusCode, 502, failed.body);
+    assert.equal(await db.user.findUnique({ where: { email } }), null);
+    assert.equal(
+      (await db.otpChallenge.findFirstOrThrow({ where: { email } })).consumed,
+      true,
+    );
+    assert.equal(closed, 4);
+  } finally {
+    transport.mock.restore();
+    Object.assign(config, original);
+  }
+});
+
+test("manufacturer signup, private documents, Admin review and paid batch drafts connect end to end", async () => {
+  const app = await buildApp({ logger: false });
+
+  const send = (url: string, payload: object, account = "consumer") =>
+    app.inject({ method: "POST", url, headers: auth(account), payload });
+  const originalOtp = config.OTP_PROVIDER;
+  config.OTP_PROVIDER = "demo";
+  const stamp = randomUUID();
+  const email = `onboarding-${stamp}@example.test`;
+  const headers = { "x-app-surface": "dashboard", "x-client-type": "native" };
+  try {
+    const requested = await app.inject({
+      method: "POST",
+      url: "/api/auth/request-code",
+      remoteAddress: "198.51.100.231",
+      headers,
+      payload: {
+        name: "New company owner",
+        email,
+        phone: "08095550991",
+        password: "Onboarding-password-2026",
+        address: "Lagos, Nigeria",
+        role: "manufacturer",
+        company: "New onboarding company",
+        rc: `RC-${stamp}`,
+        category: "Water",
+      },
+    });
+    assert.equal(requested.statusCode, 200, requested.body);
+    const registered = await app.inject({
+      method: "POST",
+      url: "/api/auth/register",
+      remoteAddress: "198.51.100.231",
+      headers,
+      payload: {
+        challengeId: requested.json().challengeId,
+        code: requested.json().demoCode,
+      },
+    });
+    assert.equal(registered.statusCode, 200, registered.body);
+    const makerId = registered.json().userId;
+    const token = registered.json().token;
+    assert.ok(token);
+    const command = (url: string, payload: object) =>
+      app.inject({
+        method: "POST",
+        url,
+        headers: { authorization: `Bearer ${token}` },
+        payload,
+      });
+    assert.equal(
+      (await command("/api/products", { name: "Not allowed yet" })).statusCode,
+      403,
+    );
+    const bytes = Buffer.from(
+      "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
+    );
+    const boundary = "doc-" + stamp;
+    const upload = (who: string, content = bytes) =>
+      app.inject({
+        method: "POST",
+        url: "/api/manufacturer/documents",
+        headers: {
+          authorization: `Bearer ${who}`,
+          "content-type": `multipart/form-data; boundary=${boundary}`,
+        },
+        payload: Buffer.concat([
+          Buffer.from(
+            `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="company-registration.pdf"\r\nContent-Type: application/pdf\r\n\r\n`,
+          ),
+          content,
+          Buffer.from(`\r\n--${boundary}--\r\n`),
+        ]),
+      });
+    assert.equal((await upload(tokens.consumer)).statusCode, 403);
+    assert.equal(
+      (await upload(token, Buffer.from("not a pdf"))).statusCode,
+      400,
+    );
+    const document = await upload(token);
+    assert.equal(document.statusCode, 200, document.body);
+    const file = await db.photo.findUniqueOrThrow({
+      where: { id: document.json().photoId },
+    });
+    assert.equal(file.kind, "document");
+    assert.equal(file.mimeType, "application/pdf");
+    const link = new URL(document.json().url);
+    const downloaded = await app.inject({ url: link.pathname + link.search });
+    assert.equal(downloaded.statusCode, 200);
+    assert.match(
+      String(downloaded.headers["content-type"]),
+      /application\/pdf/,
+    );
+    assert.deepEqual(downloaded.rawPayload, bytes);
+    assert.equal(
+      (
+        await app.inject({
+          url: `/api/photos/${file.id}/link`,
+          headers: auth("monitor"),
+        })
+      ).statusCode,
+      404,
+    );
+    assert.equal(
+      (
+        await app.inject({
+          url: `/api/photos/${file.id}/link`,
+          headers: auth("admin"),
+        })
+      ).statusCode,
+      404,
+    );
+    assert.equal(
+      (
+        await command("/api/manufacturer/application", {
+          name: "New onboarding company",
+          rc: `RC-${stamp}`,
+          category: "Water",
+          documentPhotoIds: [file.id],
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await app.inject({
+          url: `/api/photos/${file.id}/link`,
+          headers: auth("admin"),
+        })
+      ).statusCode,
+      200,
+    );
+    assert.equal(
+      (
+        await send(
+          `/api/admin/manufacturers/${makerId}/review`,
+          { status: "approved" },
+          "monitor",
+        )
+      ).statusCode,
+      403,
+    );
+    assert.equal(
+      (
+        await send(
+          `/api/admin/manufacturers/${makerId}/review`,
+          { status: "approved" },
+          "admin",
+        )
+      ).statusCode,
+      200,
+    );
+    const details = {
+      name: "Onboarding water",
+      category: "Water",
+      unit: "500 ml",
+      regulatory: `TEST-${stamp}`,
+    };
+    assert.equal(
+      (
+        await command("/api/products", {
+          ...details,
+          referencePhotoIds: [file.id],
+        })
+      ).statusCode,
+      400,
+    );
+    const product = await command("/api/products", details);
+    assert.equal(product.statusCode, 200, product.body);
+    assert.equal(
+      (
+        await send(
+          `/api/admin/products/${product.json().id}/review`,
+          { status: "approved" },
+          "monitor",
+        )
+      ).statusCode,
+      403,
+    );
+    assert.equal(
+      (
+        await send(
+          `/api/admin/products/${product.json().id}/review`,
+          { status: "approved" },
+          "admin",
+        )
+      ).statusCode,
+      200,
+    );
+    const value = `https://labels.example.test/onboarding/${stamp}`;
+    const created = await command("/api/batches", {
+      productId: product.json().id,
+      number: `DRAFT-${stamp}`,
+      quantity: 1,
+      manufactured: "2026-12-01",
+      expires: "2028-12-01",
+      existingCodes: [value],
+    });
+    assert.equal(created.statusCode, 200, created.body);
+    const batch = created.json();
+    assert.equal(batch.submissionStatus, "draft");
+    assert.equal(batch.approvalStatus, "pending");
+    assert.equal(batch.paidAt, null);
+    const editDraft = () =>
+      app.inject({
+        method: "PATCH",
+        url: `/api/manufacturer/batches/${batch.id}/draft`,
+        headers: { authorization: `Bearer ${token}` },
+        payload: {
+          number: `CORRECTED-${stamp}`,
+          manufactured: "2026-12-02",
+          expires: "2028-12-02",
+        },
+      });
+    const edited = await editDraft();
+    assert.equal(edited.statusCode, 200, edited.body);
+    assert.equal(
+      (await db.batch.findUniqueOrThrow({ where: { id: batch.id } })).number,
+      `CORRECTED-${stamp}`,
+    );
+
+    const scan = () =>
+      send("/api/verify", { code: value, idempotencyKey: randomUUID() });
+    assert.equal((await scan()).json().verdict, "UNKNOWN");
+    assert.equal(
+      (await command(`/api/manufacturer/batches/${batch.id}/submit`, {}))
+        .statusCode,
+      402,
+    );
+    assert.equal(
+      (await db.batch.findUniqueOrThrow({ where: { id: batch.id } }))
+        .submissionStatus,
+      "draft",
+    );
+    assert.equal(
+      (
+        await send(
+          `/api/admin/batches/${batch.id}/review`,
+          { status: "approved" },
+          "admin",
+        )
+      ).statusCode,
+      409,
+    );
+    const funding = await command("/api/payments", {
+      amountKobo: batch.activationFeeKobo,
+      method: "International card",
+      idempotencyKey: randomUUID(),
+    });
+    assert.equal(funding.statusCode, 200, funding.body);
+    assert.equal(
+      (await command(`/api/payments/${funding.json().id}/confirm-demo`, {}))
+        .statusCode,
+      200,
+    );
+    const submissions = await Promise.all(
+      [1, 2, 3].map(() =>
+        command(`/api/manufacturer/batches/${batch.id}/submit`, {}),
+      ),
+    );
+    assert.equal((await editDraft()).statusCode, 409);
+    assert.ok(
+      submissions.every((response) => response.statusCode === 200),
+      submissions.map((response) => response.body).join("\n"),
+    );
+    assert.equal(
+      await db.walletTransaction.count({
+        where: { reference: batch.id, type: "charge" },
+      }),
+      1,
+    );
+    assert.equal((await scan()).json().verdict, "UNKNOWN");
+    assert.equal(
+      (
+        await send(
+          `/api/admin/batches/${batch.id}/review`,
+          { status: "approved" },
+          "monitor",
+        )
+      ).statusCode,
+      403,
+    );
+    assert.equal(
+      (
+        await send(
+          `/api/admin/batches/${batch.id}/review`,
+          {
+            status: "rejected",
+            reason: "Please check the supplied batch details.",
+          },
+          "admin",
+        )
+      ).statusCode,
+      200,
+    );
+    assert.equal((await editDraft()).statusCode, 200);
+    assert.equal(
+      (await command(`/api/manufacturer/batches/${batch.id}/submit`, {}))
+        .statusCode,
+      200,
+    );
+    assert.equal(
+      await db.walletTransaction.count({
+        where: { reference: batch.id, type: "charge" },
+      }),
+      1,
+    );
+    assert.equal(
+      (
+        await send(
+          `/api/admin/batches/${batch.id}/review`,
+          { status: "approved" },
+          "admin",
+        )
+      ).statusCode,
+      200,
+    );
+    assert.equal((await scan()).json().verdict, "GENUINE");
+    assert.equal(
+      (await app.inject({ url: "/api/analytics", headers: auth("monitor") }))
+        .statusCode,
+      403,
+    );
+    assert.equal(
+      (
+        await app.inject({
+          url: "/api/monitor/verifications",
+          headers: auth("monitor"),
+        })
+      ).statusCode,
+      403,
+    );
+  } finally {
+    config.OTP_PROVIDER = originalOtp;
+    await app.close();
+  }
+});
+
+test("consumer and retailer each get three persistent successful ingredient checks before subscribing", async () => {
+  const trialApp = await buildApp({ logger: false });
+  const stamp = randomUUID();
+  const password = "Trial-check-password-2026";
+  const passwordHash = await hashPassword(password);
+  const product = await db.product.create({
+    data: {
+      manufacturerId: "104288",
+      name: "Trial milk declaration",
+      category: "Food",
+      description: "Isolated test fixture",
+      unit: "250 ml",
+      regulatory: "LOCAL-TRIAL",
+      registrationStatus: "approved",
+      ingredients: [{ name: "Milk", quantity: "100", unit: "ml" }],
+      allergens: "Milk",
+    },
+  });
+  const batch = await db.batch.create({
+    data: {
+      productId: product.id,
+      number: `TRIAL-${stamp}`,
+      quantity: 1,
+      manufactured: new Date("2026-01-01"),
+      expires: new Date("2031-01-01"),
+      agency: "NAFDAC",
+      approvalStatus: "approved",
+      activationFeeKobo: 0,
+      paidAt: new Date(),
+    },
+  });
+  const value = `VS-TRIAL-${stamp}`;
+  await db.productCode.create({
+    data: { value, batchId: batch.id, type: "qr" },
+  });
+  try {
+    for (const [index, role] of (["consumer", "retailer"] as const).entries()) {
+      const id = String(730101 + index);
+      const email = `trial-${role}-${stamp}@example.test`;
+      await db.user.create({
+        data: {
+          id,
+          email,
+          name: `Trial ${role}`,
+          phone: `0807301010${index}`,
+          address: "Test address",
+          passwordHash,
+          role,
+          wallet: { create: {} },
+        },
+      });
+      let token = "";
+      const login = async () => {
+        const response = await trialApp.inject({
+          method: "POST",
+          url: "/api/auth/login",
+          headers: { "x-client-type": "native", "x-app-surface": "mobile" },
+          payload: { identifier: email, password },
+        });
+        assert.equal(response.statusCode, 200, response.body);
+        token = response.json().token;
+      };
+      await login();
+      const catalog = () =>
+        trialApp.inject({
+          url: "/api/services/catalog",
+          headers: { authorization: `Bearer ${token}` },
+        });
+      const check = (payload: object) =>
+        trialApp.inject({
+          method: "POST",
+          url: "/api/services/check",
+          headers: { authorization: `Bearer ${token}` },
+          payload,
+        });
+      assert.equal((await catalog()).json().trial.remaining, 3);
+      assert.equal(
+        (
+          await check({
+            code: "MISSING-TRIAL-CODE",
+            concerns: ["milk"],
+            idempotencyKey: randomUUID(),
+          })
+        ).statusCode,
+        404,
+      );
+      assert.equal(
+        (
+          await check({
+            code: value,
+            concerns: [],
+            idempotencyKey: randomUUID(),
+          })
+        ).statusCode,
+        400,
+      );
+      assert.equal((await catalog()).json().trial.remaining, 3);
+      const first = {
+        code: value,
+        concerns: ["milk"],
+        idempotencyKey: randomUUID(),
+      };
+      const duplicates = await Promise.all([check(first), check(first)]);
+      assert.ok(duplicates.every((response) => response.statusCode === 200));
+      assert.equal(
+        duplicates[0].json().checkedAt,
+        duplicates[1].json().checkedAt,
+      );
+      assert.deepEqual(duplicates[0].json().matches, ["milk"]);
+      assert.equal((await catalog()).json().trial.remaining, 2);
+      assert.equal(
+        (await check({ ...first, concerns: ["sugar"] })).statusCode,
+        409,
+      );
+      assert.equal(
+        (
+          await trialApp.inject({
+            method: "POST",
+            url: "/api/auth/logout",
+            headers: { authorization: `Bearer ${token}` },
+            payload: {},
+          })
+        ).statusCode,
+        200,
+      );
+      await login();
+      assert.equal((await catalog()).json().trial.remaining, 2);
+      for (const remaining of [1, 0]) {
+        const response = await check({
+          code: value,
+          concerns: ["milk"],
+          idempotencyKey: randomUUID(),
+        });
+        assert.equal(response.statusCode, 200, response.body);
+        assert.equal(response.json().trial.remaining, remaining);
+      }
+      const fourth = await check({
+        code: value,
+        concerns: ["milk"],
+        idempotencyKey: randomUUID(),
+      });
+      assert.equal(fourth.statusCode, 403, fourth.body);
+      assert.equal(fourth.json().code, "SUBSCRIPTION_REQUIRED");
+      assert.equal(await db.serviceCheck.count({ where: { userId: id } }), 3);
+      assert.equal(
+        (await db.user.findUniqueOrThrow({ where: { id } })).serviceTrialUsed,
+        3,
+      );
+      const scan = await trialApp.inject({
+        method: "POST",
+        url: "/api/verify",
+        headers: { authorization: `Bearer ${token}` },
+        payload: { code: value, idempotencyKey: randomUUID() },
+      });
+      assert.equal(scan.statusCode, 200, scan.body);
+      assert.equal(scan.json().chargedKobo, 0);
+      await db.serviceMembership.create({
+        data: { userId: id, expiresAt: new Date(Date.now() + 86400000) },
+      });
+      const subscribed = await check({
+        code: value,
+        concerns: ["milk"],
+        idempotencyKey: randomUUID(),
+      });
+      assert.equal(subscribed.statusCode, 200, subscribed.body);
+      assert.equal(subscribed.json().membership.active, true);
+      assert.equal(
+        (await db.user.findUniqueOrThrow({ where: { id } })).serviceTrialUsed,
+        3,
+      );
+    }
+  } finally {
+    await trialApp.close();
+  }
+});
+
+test("concurrent trial requests cannot exceed three checks and invalid products do not consume one", async () => {
+  const trialApp = await buildApp({ logger: false });
+  try {
+    const id = "730103";
+    const password = "Trial-race-password-2026";
+    await db.user.create({
+      data: {
+        id,
+        name: "Trial concurrency",
+        email: "trial-race@example.test",
+        phone: "08073010300",
+        address: "Test address",
+        role: "consumer",
+        passwordHash: await hashPassword(password),
+        wallet: { create: {} },
+      },
+    });
+    const login = await trialApp.inject({
+      method: "POST",
+      url: "/api/auth/login",
+      headers: { "x-client-type": "native", "x-app-surface": "mobile" },
+      payload: { identifier: "trial-race@example.test", password },
+    });
+    assert.equal(login.statusCode, 200, login.body);
+    const headers = { authorization: `Bearer ${login.json().token}` };
+    const eligible = await db.productCode.findFirstOrThrow({
+      where: { batch: { number: { startsWith: "TRIAL-" } } },
+    });
+    const check = () =>
+      trialApp.inject({
+        method: "POST",
+        url: "/api/services/check",
+        headers,
+        payload: {
+          code: eligible.value,
+          concerns: ["milk"],
+          idempotencyKey: randomUUID(),
+        },
+      });
+    await db.productCode.update({
+      where: { value: eligible.value },
+      data: { blocked: true },
+    });
+    assert.equal((await check()).statusCode, 404);
+    assert.equal(
+      (await db.user.findUniqueOrThrow({ where: { id } })).serviceTrialUsed,
+      0,
+    );
+    await db.productCode.update({
+      where: { value: eligible.value },
+      data: { blocked: false },
+    });
+    const responses = await Promise.all(Array.from({ length: 10 }, check));
+    assert.equal(
+      responses.filter((response) => response.statusCode === 200).length,
+      3,
+    );
+    assert.equal(
+      responses.filter((response) => response.statusCode === 403).length,
+      7,
+    );
+    assert.equal(
+      (await db.user.findUniqueOrThrow({ where: { id } })).serviceTrialUsed,
+      3,
+    );
+    assert.equal(await db.serviceCheck.count({ where: { userId: id } }), 3);
+  } finally {
+    await trialApp.close();
+  }
+});
+
+
+test("partial batch drafts recover, remain private and cannot reappear after deletion", async () => {
+  const draftId = randomUUID();
+  const data = { source: "upload", form: { number: "Only started typing", quantity: "10", manufactured: "", expires: "" }, imported: [], existingCodes: [], rawCodes: "" };
+  const path = `/api/manufacturer/batch-drafts/${draftId}`;
+  let response = await send(path, data, "consumer", "PATCH");
+  assert.equal(response.statusCode, 403);
+  response = await send(path, data, "manufacturer", "PATCH");
+  assert.equal(response.statusCode, 200, response.body);
+  const stored = await db.batchDraft.findUniqueOrThrow({ where: { id: draftId } });
+  assert.equal((stored.data as any).form.number, data.form.number);
+  const listing = await app.inject({ url: "/api/manufacturer/batch-drafts", headers: auth("manufacturer") });
+  assert.ok(listing.json().items.some((v: any) => v.id === draftId));
+  const foreign = await app.inject({ url: "/api/manufacturer/batch-drafts", headers: auth("foods") });
+  assert.equal(foreign.statusCode, 200, foreign.body);
+  assert.ok(!foreign.json().items.some((v: any) => v.id === draftId));
+  assert.equal((await send(path, data, "foods", "PATCH")).statusCode, 404);
+  assert.equal((await app.inject({ method: "DELETE", url: path, headers: auth("foods") })).statusCode, 404);
+  assert.equal((await app.inject({ method: "DELETE", url: path, headers: auth("manufacturer") })).statusCode, 200);
+  assert.equal((await send(path, data, "manufacturer", "PATCH")).statusCode, 409);
+  const deleted = await app.inject({ url: "/api/manufacturer/batch-drafts", headers: auth("manufacturer") });
+  assert.ok(!deleted.json().items.some((v: any) => v.id === draftId));
+  assert.ok(deleted.json().closedIds.includes(draftId));
+});
+
+test("Next creates one unpaid batch, wallet payment settles once and only unpaid drafts can be deleted", async () => {
+  const draftId = randomUUID();
+  const number = `AUTOSAVE-${randomUUID()}`;
+  const data = { product: { id: "sample-p1", name: "Paracetamol", unit: "20 tablets" }, source: "generate", form: { number, quantity: "2", manufactured: "2026-01-01", expires: "2029-01-01" }, imported: [], existingCodes: [], rawCodes: "" };
+  const path = `/api/manufacturer/batch-drafts/${draftId}`;
+  const oldWallet = await db.wallet.findUniqueOrThrow({ where: { userId: "104288" } });
+  let batchId: string | undefined;
+  try {
+    assert.equal((await send(path, data, "manufacturer", "PATCH")).statusCode, 200);
+    const input = { draftId, productId: "sample-p1", number, quantity: 2, manufactured: "2026-01-01", expires: "2029-01-01", type: "qr" };
+    const responses = await Promise.all([send("/api/batches", input, "manufacturer"), send("/api/batches", input, "manufacturer")]);
+    for(const r of responses) assert.equal(r.statusCode, 200, r.body);
+    batchId = responses[0].json().id;
+    assert.equal(responses[1].json().id, batchId);
+    assert.equal(await db.batch.count({ where: { number } }), 1);
+    const batch = await db.batch.findUniqueOrThrow({ where: { id: batchId } });
+    assert.equal(batch.submissionStatus, "draft");
+    assert.equal(batch.paidAt, null);
+    assert.equal((await db.wallet.findUniqueOrThrow({ where: { userId: "104288" } })).balanceKobo, oldWallet.balanceKobo);
+    // A late autosave cannot undo Next or recreate an unfinished entry.
+    assert.equal((await send(path, { ...data, form: { ...data.form, number: "STALE" } }, "manufacturer", "PATCH")).statusCode, 200);
+    assert.equal((await db.batch.findUniqueOrThrow({ where: { id: batchId } })).number, number);
+    await db.wallet.update({ where: { userId: "104288" }, data: { balanceKobo: 0 } });
+    const insufficient = await send(`/api/manufacturer/batches/${batchId}/submit`, {}, "manufacturer");
+    assert.equal(insufficient.statusCode, 402, insufficient.body);
+    assert.equal((await db.batch.findUniqueOrThrow({ where: { id: batchId } })).submissionStatus, "draft");
+    await db.wallet.update({ where: { userId: "104288" }, data: { balanceKobo: batch.activationFeeKobo + 50000 } });
+    const paid = await Promise.all([send(`/api/manufacturer/batches/${batchId}/submit`, {}, "manufacturer"), send(`/api/manufacturer/batches/${batchId}/submit`, {}, "manufacturer")]);
+    for(const r of paid) assert.equal(r.statusCode, 200, r.body);
+    assert.equal((await db.wallet.findUniqueOrThrow({ where: { userId: "104288" } })).balanceKobo, 50000);
+    assert.equal(await db.walletTransaction.count({ where: { userId: "104288", reference: batchId, type: "charge" } }), 1);
+    const locked = await app.inject({ method: "DELETE", url: `/api/manufacturer/batches/${batchId}/draft`, headers: auth("manufacturer") });
+    assert.equal(locked.statusCode, 409, locked.body);
+    const second = await send("/api/batches", { ...input, draftId: undefined, number: number + "-DELETE" }, "manufacturer");
+    assert.equal(second.statusCode, 200, second.body);
+    const otherId = second.json().id;
+    const denied = await app.inject({ method: "DELETE", url: `/api/manufacturer/batches/${otherId}/draft`, headers: auth("foods") });
+    assert.equal(denied.statusCode, 404);
+    const removed = await app.inject({ method: "DELETE", url: `/api/manufacturer/batches/${otherId}/draft`, headers: auth("manufacturer") });
+    assert.equal(removed.statusCode, 200, removed.body);
+    assert.equal(await db.productCode.count({ where: { batchId: otherId } }), 0);
+    assert.equal(await db.batch.count({ where: { id: otherId } }), 0);
+  } finally {
+    await db.wallet.update({ where: { userId: "104288" }, data: { balanceKobo: oldWallet.balanceKobo } });
+    if(batchId) {
+      await db.walletTransaction.deleteMany({ where: { reference: batchId } });
+      await db.productCode.deleteMany({ where: { batchId } });
+      await db.batch.deleteMany({ where: { id: batchId } });
+    }
+  }
+});
+
+
+test("registration numbers are required and product reports show linked registration details with original submission time", async () => {
+  const base = { name: "Registration required", category: "Medicines", unit: "20 tablets" };
+  for(const input of [base, { ...base, regulatory: "   " }]) {
+    const response = await send("/api/products", input, "manufacturer");
+    assert.equal(response.statusCode, 400, response.body);
+  }
+  const registered = await db.product.findUniqueOrThrow({ where: { id: "sample-p1" }, include: { manufacturer: true } });
+  const marker = `registration-report-${randomUUID()}`;
+  const before = Date.now();
+  const known = await send("/api/reports", { product: marker, code: "VS-EMZR-2026-0001", description: "The printed label appears different from the original." });
+  assert.equal(known.statusCode, 200, known.body);
+  const unknown = await send("/api/reports", { product: registered.name, code: marker, description: "A product with a similar name but an unregistered code." });
+  assert.equal(unknown.statusCode, 200, unknown.body);
+  const ids = [known.json().id, unknown.json().id];
+  try {
+    for(const [endpoint, account] of [["/api/admin/reports", "admin"], ["/api/monitor/reports", "monitor"]]) {
+      const response = await app.inject({ url: endpoint, headers: auth(account) });
+      assert.equal(response.statusCode, 200, response.body);
+      const item = response.json().items.find((v: any) => v.id === ids[0]);
+      assert.ok(item);
+      assert.deepEqual(item.registration, { number: registered.regulatory, agency: "NAFDAC", productName: registered.name, manufacturer: registered.manufacturer.name, batchNumber: "NAFDAC-202610-00042" });
+      assert.equal(item.date, new Date(known.json().createdAt).toISOString());
+      assert.ok(Date.parse(item.date) >= before);
+      assert.equal(response.json().items.find((v: any) => v.id === ids[1]).registration, undefined);
+      if(account === "monitor") assert.deepEqual(item.user, { name: "Customer", email: "" });
+    }
+    const denied = await app.inject({ url: "/api/monitor/reports", headers: auth("manufacturer") });
+    assert.equal(denied.statusCode, 403);
+  } finally { await db.report.deleteMany({ where: { id: { in: ids } } }); }
+});
+
+
+test("verification stores the product name and keeps it searchable when the product link is removed", async () => {
+  const suffix = randomUUID();
+  const product = await db.product.create({ data: { manufacturerId: "104288", name: `History product ${suffix}`, category: "Medicines", description: "History fixture", unit: "1 unit", regulatory: "A4-HISTORY", registrationStatus: "approved" } });
+  const batch = await db.batch.create({ data: { productId: product.id, number: `HISTORY-${suffix}`, quantity: 1, manufactured: new Date("2026-01-01"), expires: new Date("2029-01-01"), approvalStatus: "approved", activationFeeKobo: 0, paidAt: new Date(), codes: {create:{value:`VS-HISTORY-${suffix}`,type:"qr"}} } });
+  let checkId: string | undefined;
+  try {
+    const response = await send("/api/verify", { code: `VS-HISTORY-${suffix}`, idempotencyKey: randomUUID() });
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.json().productName, product.name);
+    checkId = response.json().id;
+    await db.verification.update({ where: { id: checkId }, data: { productId: null, batchId: null } });
+    await db.productCode.deleteMany({ where: { batchId: batch.id } });
+    await db.batch.delete({ where: { id: batch.id } });
+    await db.product.delete({ where: { id: product.id } });
+    const history = await app.inject({ url: `/api/history?search=${encodeURIComponent(product.name)}`, headers: auth() });
+    assert.equal(history.statusCode, 200, history.body);
+    const item = history.json().items.find((value: any) => value.id === checkId);
+    assert.ok(item);
+    assert.equal(item.productName, product.name);
+    assert.equal(item.details, undefined);
+    const state = await app.inject({ url: "/api/state", headers: auth() });
+    assert.equal(state.json().verifications.find((value: any) => value.id === checkId).productName, product.name);
+  } finally {
+    if(checkId) await db.verification.deleteMany({ where: { id: checkId } });
+    await db.productCode.deleteMany({ where: { batchId: batch.id } });
+    await db.batch.deleteMany({ where: { id: batch.id } });
+    await db.product.deleteMany({ where: { id: product.id } });
+  }
+});
+
+
+test("decoded barcode values and batch/carton counts connect to payments, scanning, reports and reference previews", async () => {
+
+  const {renderSymbol} = await import("../src/product-codes.js");
+  const marker = randomUUID();
+  const photoCount=await db.photo.count();
+  async function decode(value:string,format:string) {
+    const image=await renderSymbol(value,format);
+    const boundary=`decode-${randomUUID()}`;
+    return app.inject({method:"POST",url:"/api/manufacturer/code-images",remoteAddress:"198.51.100.241",headers:{...auth("manufacturer"),"content-type":`multipart/form-data; boundary=${boundary}`},payload:Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="code.png"\r\nContent-Type: image/png\r\n\r\n`),image,Buffer.from(`\r\n--${boundary}--\r\n`)])});
+  }
+  const ean=await decode("5901234123457","ean13");
+  assert.equal(ean.statusCode,200,ean.body);
+  assert.equal(ean.json().value,"5901234123457");
+  assert.equal(ean.json().type,"barcode");
+  assert.equal(ean.json().format,"ean13");
+  assert.equal(ean.json().photoId,undefined);
+  const upc=await decode("036000291452","upca");
+  assert.equal(upc.statusCode,200,upc.body);assert.equal(upc.json().value,"036000291452");assert.equal(upc.json().format,"upca");
+  const qr=await decode(`BATCH-${marker}`,"qrcode");
+  assert.equal(qr.statusCode,200,qr.body);
+  assert.equal(qr.json().type,"qr");
+  const linear=await decode(`CARTON-${marker.slice(0,8)}`,"code128");
+  assert.equal(linear.statusCode,200,linear.body);
+  assert.equal(linear.json().type,"barcode");
+  // More than 30 image decodes are accepted; no uploaded code-image bytes are retained.
+  for(let i=0;i<31;i++) {const r=await decode(`BC-${marker.slice(0,8)}-${i}`,"code128");assert.equal(r.statusCode,200,r.body);}
+  assert.equal(await db.photo.count(),photoCount);
+  const oldWallet=await db.wallet.findUniqueOrThrow({where:{userId:"104288"}});
+  const created:string[]=[];
+  try {
+    const response=await send("/api/batches",{productId:"sample-p1",number:`SHARED-${marker}`,quantity:1,codeLevel:"batch",cartonCount:150,unitsPerCarton:24,manufactured:"2026-01-01",expires:"2029-01-01",codes:[ean.json(),qr.json(),upc.json()],type:"barcode",format:"ean13"},"manufacturer");
+    assert.equal(response.statusCode,200,response.body);
+    const batch=response.json();created.push(batch.id);
+    assert.equal(batch.quantity,3);
+    assert.equal(batch.cartonCount,150);
+    assert.equal(batch.unitCount,3600);
+    assert.equal(batch.codeLevel,"batch");
+    assert.equal(await db.productCode.count({where:{batchId:batch.id}}),3);
+    const stored=await db.productCode.findUniqueOrThrow({where:{value:ean.json().value}});
+    assert.equal(stored.photoId,null);
+    assert.equal(stored.format,"ean13");
+    assert.equal((stored.reference as any).source,"image");
+    const preview=await app.inject({url:`/api/manufacturer/code-render?value=${ean.json().value}`,headers:auth("manufacturer")});
+    assert.equal(preview.statusCode,200,preview.body);
+    assert.ok(preview.json().dataUrl.startsWith("data:image/png;base64,"));
+    const foreign=await app.inject({url:`/api/manufacturer/code-render?value=${ean.json().value}`,headers:auth("foods")});assert.equal(foreign.statusCode,404);
+    await db.wallet.update({where:{userId:"104288"},data:{balanceKobo:oldWallet.balanceKobo+batch.activationFeeKobo}});
+    await submitAndApproveBatch(batch.id);
+    for(let i=0;i<2;i++){const check=await send("/api/verify",{code:ean.json().value,idempotencyKey:randomUUID()});assert.equal(check.statusCode,200,check.body);assert.equal(check.json().verdict,"GENUINE");assert.equal(check.json().chargedKobo,0);assert.equal(check.json().details.batch.unitCount,undefined);assert.equal(check.json().details.batch.cartonCount,undefined);}
+    const upcScan=await send("/api/verify",{code:"0036000291452",idempotencyKey:randomUUID()});assert.equal(upcScan.json().verdict,"GENUINE");
+    const upcReport=await send("/api/reports",{product:"UPC alias product",code:"0036000291452",description:"The printed barcode looks unusual."});assert.equal(upcReport.statusCode,200,upcReport.body);
+    const reportList=await app.inject({url:"/api/monitor/reports",headers:auth("monitor")});assert.equal(reportList.json().items.find((v:any)=>v.id===upcReport.json().id).registration.number,"A4-0123");
+    const aliasConflict=await send("/api/batches",{productId:"sample-p1",number:`ALIAS-${marker}`,quantity:1,codeLevel:"batch",cartonCount:1,unitsPerCarton:1,manufactured:"2026-01-01",expires:"2029-01-01",type:"barcode",format:"ean13",existingCodes:["0036000291452"]},"manufacturer");assert.equal(aliasConflict.statusCode,409);
+    const report=await send("/api/reports",{product:"Barcode product",code:ean.json().value,description:"The outer carton seal looks damaged."});assert.equal(report.statusCode,200,report.body);assert.equal(report.json().agency,"NAFDAC");
+    const monitor=await app.inject({url:`/api/workspace/batches?search=${encodeURIComponent(`SHARED-${marker}`)}`,headers:auth("monitor")});
+    assert.equal(monitor.statusCode,200,monitor.body);const record=monitor.json().items.find((v:any)=>v.id===batch.id);assert.ok(record);assert.equal(record.qrCount,3);assert.equal(record.unitCount,undefined);assert.equal(record.cartonCount,undefined);
+    const again=await send("/api/batches",{productId:"sample-p1",number:`REUSE-${marker}`,quantity:1,codeLevel:"batch",cartonCount:2,unitsPerCarton:5,manufactured:"2026-01-01",expires:"2029-01-01",type:"barcode",format:"ean13",existingCodes:[ean.json().value]},"manufacturer");assert.equal(again.statusCode,409);
+    const generated=await send("/api/batches",{productId:"sample-p1",number:`CARTONS-${marker}`,quantity:1,codeLevel:"carton",cartonCount:6001,unitsPerCarton:12,manufactured:"2026-01-01",expires:"2029-01-01",type:"barcode",format:"code128"},"manufacturer");
+    assert.equal(generated.statusCode,200,generated.body);created.push(generated.json().id);assert.equal(generated.json().quantity,6001);assert.equal(generated.json().unitCount,72012);assert.equal(await db.productCode.count({where:{batchId:generated.json().id,type:"barcode"}}),6001);
+    const invalid=await send("/api/batches",{productId:"sample-p1",number:`INVALID-${marker}`,quantity:1,codeLevel:"batch",cartonCount:1,unitsPerCarton:1,manufactured:"2026-01-01",expires:"2029-01-01",type:"barcode",format:"ean13",existingCodes:["5901234123458"]},"manufacturer");assert.equal(invalid.statusCode,400);
+  } finally {
+    await db.wallet.update({where:{userId:"104288"},data:{balanceKobo:oldWallet.balanceKobo}});
+    await db.verification.deleteMany({where:{batchId:{in:created}}});
+    await db.productCode.deleteMany({where:{batchId:{in:created}}});
+    await db.batch.deleteMany({where:{id:{in:created}}});
+    await db.walletTransaction.deleteMany({where:{reference:{in:created}}});
+  }
+});
+
+test("unconfirmed history and admin filters combine unknown and blocked results without mixing users", async () => {
+  const marker = `LABEL-${randomUUID()}`;
+  const data = (["GENUINE", "FAKE", "UNKNOWN"] as const).map(verdict => ({
+    userId: "104286", code: `${marker}-${verdict}`, idempotencyKey: randomUUID(),
+    verdict, reason: "Label regression fixture", chargedKobo: 0,
+  }));
+  await db.verification.createMany({ data: [...data, { ...data[2], userId: "104287", idempotencyKey: randomUUID() }] });
+  try {
+    const own = await app.inject({ url: `/api/history?verdict=UNCONFIRMED&search=${marker}`, headers: auth() });
+    assert.equal(own.statusCode, 200, own.body);
+    assert.equal(own.json().items.length, 2);
+    assert.deepEqual(own.json().items.map((item: any) => item.verdict).sort(), ["FAKE", "UNKNOWN"]);
+    const admin = await app.inject({ url: `/api/admin/verifications?verdict=UNCONFIRMED&search=${marker}`, headers: auth("admin") });
+    assert.equal(admin.statusCode, 200, admin.body);
+    assert.equal(admin.json().items.length, 3);
+    assert.ok(admin.json().items.every((item: any) => item.verdict !== "GENUINE"));
+    const legacy = await app.inject({ url: `/api/history?verdict=FAKE&search=${marker}`, headers: auth() });
+    assert.equal(legacy.statusCode, 200, legacy.body);
+    assert.equal(legacy.json().items.length, 1);
+  } finally {
+    await db.verification.deleteMany({ where: { code: { startsWith: marker } } });
+  }
+});
+
+test("saved allergies persist privately and automatically match each buyer scan exactly once", async () => {
+  const preflight = await app.inject({ method: "OPTIONS", url: "/api/allergy-preferences", headers: { origin: origins[0], "access-control-request-method": "PUT", "access-control-request-headers": "content-type" } });
+  assert.equal(preflight.statusCode, 204, preflight.body);
+  assert.ok(String(preflight.headers["access-control-allow-methods"]).split(",").map(value => value.trim()).includes("PUT"));
+  const stamp = randomUUID();
+  const product = await db.product.create({ data: {
+    manufacturerId: "104288", name: "Coconut drink", category: "Drinks", description: "Allergy integration fixture",
+    unit: "50 cl", regulatory: "ALLERGY-SAVED", registrationStatus: "approved",
+    ingredients: [{ name: "Coconut cream", quantity: "20", unit: "ml" }, { name: "Water", quantity: "30", unit: "ml" }],
+    allergens: "Coconut",
+  } });
+  const batch = await db.batch.create({ data: {
+    productId: product.id, number: `SAVED-${stamp}`, quantity: 1, manufactured: new Date("2026-01-01"),
+    expires: new Date("2031-01-01"), agency: "NAFDAC", approvalStatus: "approved", paidAt: new Date(), activationFeeKobo: 0,
+    codes: { create: { value: `VS-SAVED-${stamp}`, type: "qr" } },
+  } });
+  const code = `VS-SAVED-${stamp}`;
+  const created: string[] = [];
+  try {
+    for (const [index, role] of (["consumer", "retailer"] as const).entries()) {
+      const id = String(871101 + index); created.push(id);
+      const password = "Saved-allergy-2026";
+      const email = `saved-${role}-${stamp}@example.test`;
+      await db.user.create({ data: { id, email, name: role, phone: `0808711010${index}`, address: "Test", passwordHash: await hashPassword(password), role, wallet: { create: {} } } });
+      const login = await app.inject({ method: "POST", url: "/api/auth/login", headers: { "x-client-type": "native", "x-app-surface": "mobile" }, payload: { identifier: email, password } });
+      assert.equal(login.statusCode, 200, login.body);
+      const headers = { authorization: `Bearer ${login.json().token}` };
+      const preferences = (allergies: string[]) => app.inject({ method: "PUT", url: "/api/allergy-preferences", headers, payload: { allergies } });
+      const scan = async () => {
+        const response = await app.inject({ method: "POST", url: "/api/verify", headers, payload: { code, idempotencyKey: randomUUID() } });
+        assert.equal(response.statusCode, 200, response.body); assert.equal(response.json().verdict, "GENUINE"); return response.json();
+      };
+      const check = (verificationId: string, overrides = {}) => app.inject({ method: "POST", url: "/api/services/check", headers, payload: { code, verificationId, useSavedAllergies: true, ...overrides } });
+      assert.deepEqual((await preferences([" Coconut ", "coconut", "SOY"])).json().allergies, ["coconut", "soy"]);
+      assert.deepEqual((await app.inject({ url: "/api/allergy-preferences", headers })).json().allergies, ["coconut", "soy"]);
+      const first = await scan();
+      await db.product.update({ where: { id: product.id }, data: { ingredients: [], allergens: "" } });
+      assert.equal((await check(first.id)).statusCode, 409);
+      assert.equal((await db.user.findUniqueOrThrow({ where: { id } })).serviceTrialUsed, 0);
+      await db.product.update({ where: { id: product.id }, data: { ingredients: [{ name: "Coconut cream", quantity: "20", unit: "ml" }, { name: "Water", quantity: "30", unit: "ml" }], allergens: "Coconut" } });
+      const parallel = await Promise.all([check(first.id), check(first.id)]);
+      for (const response of parallel) {
+        assert.equal(response.statusCode, 200, response.body);
+        assert.deepEqual(response.json().matches, ["coconut"]);
+        assert.deepEqual(response.json().ingredientMatches, [{ index: 0, allergens: ["coconut"] }]);
+      }
+      assert.equal((await db.user.findUniqueOrThrow({ where: { id } })).serviceTrialUsed, 1);
+      assert.equal((await check(first.id, { concerns: ["milk"] })).statusCode, 400);
+      assert.equal((await check(randomUUID())).statusCode, 404);
+      assert.equal((await app.inject({ url: "/api/services/check", method: "POST", headers: auth("consumer"), payload: { code, verificationId: first.id, useSavedAllergies: true } })).statusCode, 400);
+      await preferences([]);
+      assert.equal((await check(first.id)).statusCode, 400);
+      await preferences(["coconut", "soy"]);
+      assert.equal((await check(first.id)).statusCode, 200);
+      assert.equal((await db.user.findUniqueOrThrow({ where: { id } })).serviceTrialUsed, 1);
+      for (let use = 0; use < 2; use++) assert.equal((await check((await scan()).id)).statusCode, 200);
+      const fourth = await scan();
+      assert.equal((await check(fourth.id)).statusCode, 403);
+      assert.equal((await db.user.findUniqueOrThrow({ where: { id } })).serviceTrialUsed, 3);
+      await db.serviceMembership.create({ data: { userId: id, expiresAt: new Date(Date.now() + 86400000) } });
+      assert.equal((await check(fourth.id)).statusCode, 200);
+      assert.equal((await db.user.findUniqueOrThrow({ where: { id } })).serviceTrialUsed, 3);
+      // Cached automatic matches are not served for a product that has since been recalled.
+      await db.batch.update({ where: { id: batch.id }, data: { status: "recalled" } });
+      assert.equal((await check(first.id)).statusCode, 404);
+      await db.batch.update({ where: { id: batch.id }, data: { status: "active" } });
+      const snapshot = (await app.inject({ url: "/api/state", headers: auth("admin") })).json();
+      assert.ok(snapshot.users.every((user: any) => user.allergies === undefined));
+    }
+    for (const role of ["admin", "monitor", "manufacturer", "wholesaler"]) {
+      assert.equal((await app.inject({ url: "/api/allergy-preferences", headers: auth(role) })).statusCode, 403);
+    }
+    assert.equal((await app.inject({ url: "/api/allergy-preferences" })).statusCode, 401);
+    assert.equal((await app.inject({ method: "PUT", url: "/api/allergy-preferences", headers: auth("consumer"), payload: { allergies: ["coconut"], userId: created[1] } })).statusCode, 400);
+  } finally {
+    await db.verification.deleteMany({ where: { userId: { in: created } } });
+    await db.wallet.deleteMany({ where: { userId: { in: created } } });
+    await db.user.deleteMany({ where: { id: { in: created } } });
+    await db.productCode.deleteMany({ where: { batchId: batch.id } });
+    await db.batch.delete({ where: { id: batch.id } });
+    await db.product.delete({ where: { id: product.id } });
   }
 });

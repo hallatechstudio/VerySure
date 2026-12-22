@@ -1,76 +1,98 @@
 import React, { useEffect, useState } from "react";
 import { Image, Text, View } from "react-native";
 import QRCode from "qrcode";
-import { api } from "./api";
+import { api, NetworkError } from "./api";
 import { Button, C, S } from "./theme";
-export type ImportedQr = { photoId: string; value: string };
+export type ImportedQr = {
+  photoId?: string;
+  value: string;
+  type?: "qr" | "barcode";
+  format?: string;
+  reference?: { source?: string; filename?: string };
+};
 export function QrImport({
   onCodes,
   onBusy,
+  initialCodes = [],
 }: {
   onCodes: (values: ImportedQr[]) => void;
   onBusy?: (busy: boolean) => void;
+  initialCodes?: ImportedQr[];
 }) {
-  const [feedback, setFeedback] = useState("");
+  const [values, setValues] = useState<ImportedQr[]>(initialCodes);
   const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState("");
   return (
     <View style={{ gap: 12 }}>
-      <Text style={S.h3}>Upload existing QR images</Text>
+      <Text style={S.h3}>Import QR codes or barcodes</Text>
       <Text style={S.small}>
-        Choose up to 30 PNG, JPEG or WebP images, up to 5 MB each. Use one QR
-        code per image. The server reads and stores the images with their exact
-        QR values.
+        Select PNG, JPEG or WebP images, up to 5 MB each. Images are decoded one
+        by one; only values, formats and reference details are kept. A shared
+        batch code only needs to be imported once.
       </Text>
       {React.createElement("input", {
         type: "file",
         multiple: true,
         accept: "image/png,image/jpeg,image/webp",
         disabled: busy,
-        "aria-label": "Upload existing QR images",
-        style: {
-          fontFamily: "inherit",
-          padding: 12,
-          border: `1px solid ${C.line}`,
-          borderRadius: 12,
-          background: C.cream,
-        },
+        "aria-label": "Import code images",
         onChange: async (event: React.ChangeEvent<HTMLInputElement>) => {
           const files = Array.from(event.target.files || []);
           event.target.value = "";
           if (!files.length) return;
           setBusy(true);
           onBusy?.(true);
-          setFeedback("");
-          onCodes([]);
+          const accumulated = [...values];
+          const failures: string[] = [];
           try {
-            if (files.length > 30)
-              throw new Error("Choose at most 30 QR images at a time.");
-            if (files.some((file) => file.size > 5 * 1024 * 1024))
-              throw new Error("Each QR image must be no larger than 5 MB.");
-            const values: ImportedQr[] = [];
-            for (const file of files) {
-              const form = new FormData();
-              form.append("file", file);
-              values.push(
-                await api<ImportedQr>(
-                  "/api/manufacturer/qr-images",
-                  "POST",
-                  form,
-                ),
-              );
+            for (let index = 0; index < files.length; index++) {
+              const file = files[index];
+              setFeedback(`Reading ${index + 1} of ${files.length} images…`);
+              if (file.size > 5 * 1024 * 1024) {
+                failures.push(`${file.name}: larger than 5 MB`);
+                continue;
+              }
+              try {
+                let code: ImportedQr | undefined;
+                for (let attempt = 0; attempt < 5; attempt++) {
+                  try {
+                    const form = new FormData();
+                    form.append("file", file);
+                    code = await api<ImportedQr>(
+                      "/api/manufacturer/code-images",
+                      "POST",
+                      form,
+                    );
+                    break;
+                  } catch (e) {
+                    if (
+                      e instanceof NetworkError &&
+                      e.status === 429 &&
+                      attempt < 4
+                    ) {
+                      setFeedback(
+                        "Waiting briefly before continuing this import…",
+                      );
+                      await new Promise((resolve) =>
+                        setTimeout(resolve, 15000),
+                      );
+                    } else throw e;
+                  }
+                }
+                if (
+                  code &&
+                  !accumulated.some((item) => item.value === code!.value)
+                )
+                  accumulated.push(code);
+                setValues([...accumulated]);
+                onCodes([...accumulated]);
+              } catch (e) {
+                failures.push(`${file.name}: ${(e as Error).message}`);
+              }
             }
-            if (
-              new Set(values.map((item) => item.value)).size !== values.length
-            )
-              throw new Error(
-                "Duplicate QR values found. Choose images with unique codes.",
-              );
-            onCodes(values);
             setFeedback(
-              `${values.length} QR images uploaded. Review and submit the batch for approval.`,
+              `${accumulated.length} distinct codes ready. ${failures.length ? failures.slice(0, 3).join("; ") : "Repeated batch values were kept once."}`,
             );
-          } catch (e) {
-            setFeedback((e as Error).message);
           } finally {
             setBusy(false);
             onBusy?.(false);
@@ -78,56 +100,89 @@ export function QrImport({
         },
       })}
       {!!feedback && (
-        <Text accessibilityRole="alert" style={S.text}>
+        <Text accessibilityRole="alert" style={S.small}>
           {feedback}
         </Text>
       )}
     </View>
   );
 }
-export function QrImage({ value, photo }: { value: string; photo?: string }) {
+export function QrImage({
+  value,
+  photo,
+  type = "qr",
+  format,
+}: {
+  value: string;
+  photo?: string;
+  type?: string;
+  format?: string;
+}) {
   const [uri, setUri] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
     let active = true;
     setUri("");
     setError("");
-    QRCode.toDataURL(value, {
-      width: 240,
-      margin: 3,
-      errorCorrectionLevel: "M",
-    })
+    if (photo) {
+      setUri(photo);
+      return () => {
+        active = false;
+      };
+    }
+    const image =
+      type === "barcode"
+        ? api<{ dataUrl: string }>(
+            `/api/manufacturer/code-render?value=${encodeURIComponent(value)}`,
+          ).then((result) => result.dataUrl)
+        : QRCode.toDataURL(value, {
+            width: 240,
+            margin: 3,
+            errorCorrectionLevel: "M",
+          });
+    image
       .then((data) => {
         if (active) setUri(data);
       })
       .catch(() => {
-        if (active) setError("This value cannot be rendered as a QR image.");
+        if (active) setError("This code could not be rendered.");
       });
     return () => {
       active = false;
     };
-  }, [value]);
+  }, [value, photo, type, format]);
   return (
     <View style={{ gap: 10, alignItems: "center" }}>
       {!!uri && (
         <>
           <Image
-            accessibilityLabel={`QR code for ${value}`}
+            accessibilityLabel={`Product code for ${value}`}
             source={{ uri: photo || uri }}
-            style={{ width: 180, height: 180 }}
+            style={{
+              width: type === "barcode" ? 300 : 180,
+              maxWidth: "100%",
+              height: type === "barcode" ? 120 : 180,
+            }}
             resizeMode="contain"
           />
           {React.createElement(
             "a",
             {
               href: uri,
-              download: "verysure-qr.png",
+              download: photo ? undefined : "product-code.png",
+              target: photo ? "_blank" : undefined,
+              rel: "noopener noreferrer",
               style: { color: C.red, fontSize: 13, fontFamily: "inherit" },
             },
-            "Download QR image",
+            photo ? "View original QR image" : "Download code preview",
           )}
         </>
       )}
+      <Text style={S.small}>
+        {photo
+          ? "Original imported QR image. No replacement label is required."
+          : "Preview generated from the registered code value. The underlying value is unchanged."}
+      </Text>
       {!!error && <Text style={[S.small, { color: C.red }]}>{error}</Text>}
     </View>
   );

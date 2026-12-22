@@ -24,18 +24,17 @@ import { adminStyles } from "./AdminStyles";
 const makerMenu = [
   ["Overview", "grid-outline"],
   ["Products", "cube-outline"],
-  ["QR batches", "layers-outline"],
-  ["QR codes", "qr-code-outline"],
+  ["Batches", "layers-outline"],
+  ["Product codes", "qr-code-outline"],
   ["Customer inbox", "chatbubbles-outline"],
+  ["Wallet", "wallet-outline"],
   ["Analytics", "bar-chart-outline"],
 ];
 const officerMenu = [
   ["Overview", "grid-outline"],
-  ["Company applications", "business-outline"],
-  ["QR batch reviews", "qr-code-outline"],
+  ["Manufacturers", "business-outline"],
+  ["Products", "cube-outline"],
   ["Product reports", "flag-outline"],
-  ["Scan activity", "location-outline"],
-  ["Analytics", "bar-chart-outline"],
 ];
 const partnerStyles = `
 .pw-site{font-size:14px}.pw-site .ad-nav-item{font-size:12px;min-height:44px}.pw-site .ad-nav-group{font-size:9px}.pw-site .ad-workspace-label{font-size:10px}.pw-site .ad-table{font-size:12px}.pw-site .ad-table strong{font-size:12px}.pw-site .ad-table th{font-size:10px}.pw-site .ad-table small{font-size:10px}.pw-site .ad-button,.pw-site .ad-text-button,.pw-site .ad-search input,.pw-site .ad-toolbar select{font-size:12px}.pw-site .ad-status{font-size:10px}.pw-site .ad-page-heading p{font-size:13px;max-width:700px}.pw-site .ad-metric>span{font-size:12px}.pw-site .ad-metric>small{font-size:11px}.pw-site .ad-panel-heading p{font-size:12px}.pw-site .ad-form label{font-size:12px}.pw-site .ad-form small{font-size:11px}.pw-site .ad-muted,.pw-site .ad-help,.pw-site .ad-empty p{font-size:12px}.pw-site .ad-empty h3{font-size:14px}.pw-site .ad-info>div{font-size:12px}.pw-site .ad-pagination{font-size:11px}.pw-site .ad-summary-row strong{font-size:12px}.pw-site .ad-summary-row small{font-size:11px}.pw-site .ad-notice{font-size:12px}.pw-site .ad-modal{max-width:820px}.pw-site .ad-modal h3{font-size:14px}.pw-hero{border:1px solid #D6DFCF;border-radius:12px;padding:27px;display:flex;justify-content:space-between;align-items:center;gap:25px;background:linear-gradient(115deg,#E9EEDF,#F6F5EA)}.pw-hero h2{font-size:22px;margin:7px 0 10px}.pw-hero p{font-size:13px;color:#6A795F;max-width:650px;line-height:1.9}.pw-hero-icon{height:64px;width:64px;display:flex;align-items:center;justify-content:center;border-radius:17px;border:1px solid #CCD8C1;background:#F7F8EF;flex-shrink:0}.pw-hero .ad-actions{margin-top:17px}.pw-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}.pw-picture-grid{display:flex;flex-wrap:wrap;gap:12px}.pw-picture-grid img{width:120px;height:120px;object-fit:contain;border:1px solid #E3DBCF;border-radius:8px}.pw-step{padding:17px 21px;display:flex;align-items:center;gap:13px;border-bottom:1px solid #EEE7DB}.pw-step>span{height:26px;width:26px;display:flex;align-items:center;justify-content:center;background:#EEF0E3;border-radius:50%;color:#567346;font-size:11px;flex-shrink:0}.pw-step strong{font-size:12px;display:block}.pw-step small{font-size:11px;display:block;color:#958875;margin-top:4px}.pw-editor{display:flex;flex-direction:column;gap:18px}.pw-editor [role=button]{min-height:36px}.pw-code-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px}.pw-code-card{padding:16px;border:1px solid #E6DFD2;border-radius:9px;overflow-wrap:anywhere}.pw-code-card img{max-width:100%}.pw-ingredient{display:grid;grid-template-columns:2fr 1fr 1fr auto;gap:9px;align-items:end}.pw-site .ad-profile-link{font-size:11px}.pw-site .ad-profile-link small{font-size:9px}.pw-site .ad-breadcrumb{font-size:12px}.pw-site .ad-sidebar-person strong{font-size:11px}.pw-site .ad-sidebar-person small{font-size:10px}.pw-site .ad-notification p{font-size:12px}.pw-site .ad-notification small{font-size:11px}.pw-site .ad-notification h3{font-size:13px}
@@ -221,14 +220,20 @@ export function PartnerDashboard() {
           <Notice error={error || storageError} />
           <div className="ad-page-content" key={`${page}-${version}`}>
             {page === "Overview" ? (
-              <Overview maker={maker} go={go} />
-            ) : page === "Company applications" ? (
+              maker ? (
+                <Overview maker go={go} />
+              ) : (
+                <OfficerOverview go={go} />
+              )
+            ) : page === "Manufacturers" ? (
               <PartnerCompanies />
-            ) : page === "Products" ? (
-              <PartnerProducts />
-            ) : page === "QR batches" || page === "QR batch reviews" ? (
+            ) : page === "Products" || page === "Product registrations" ? (
+              <PartnerProducts
+                onBatches={maker ? () => go("Batches") : undefined}
+              />
+            ) : page === "Batches" ? (
               <PartnerBatches onWallet={() => go("Wallet")} />
-            ) : page === "QR codes" ? (
+            ) : page === "Product codes" ? (
               <PartnerCodes />
             ) : page === "Customer inbox" ? (
               <PartnerInbox />
@@ -241,15 +246,7 @@ export function PartnerDashboard() {
             ) : page === "Notifications" ? (
               <AdminNotifications />
             ) : page === "Wallet" && maker ? (
-              <>
-                <PageHeading
-                  title="Company wallet"
-                  description="Your existing funding and activation tools. Standard product scanning remains free."
-                />
-                <div className="pw-editor">
-                  <Wallet />
-                </div>
-              </>
+              <Wallet />
             ) : (
               <>
                 {maker && (
@@ -324,16 +321,16 @@ function Overview({
     ? [
         ["Products", "products", "Registered product records", "Products"],
         [
-          "Pending batches",
-          "pendingBatches",
-          "Awaiting the certifying body’s decision",
-          "QR batches",
+          "Pending registrations",
+          "pendingProducts",
+          "Product registration verification",
+          "Products",
         ],
         [
-          "Approved batches",
+          "Eligible batches",
           "approvedBatches",
-          "Approved by the certifying body",
-          "QR batches",
+          "Paid batches approved by Admin",
+          "Batches",
         ],
         [
           "Unanswered enquiries",
@@ -350,10 +347,10 @@ function Overview({
           "Company applications",
         ],
         [
-          "Pending QR batches",
-          "pendingBatches",
-          "Batches awaiting a decision",
-          "QR batch reviews",
+          "Pending registrations",
+          "pendingProducts",
+          "Verify product registration once",
+          "Product registrations",
         ],
         [
           "Unresolved reports",
@@ -374,8 +371,8 @@ function Overview({
         title={maker ? "Your product workspace" : "Review & oversight"}
         description={
           maker
-            ? "Manage product records, follow batch approvals and respond to your customers."
-            : "Review manufacturers and QR batches, investigate product concerns and follow market activity."
+            ? "Manage product records, manage batch activation and respond to your customers."
+            : "Read registered product information and reports for your certifying body. Approvals are managed by Admin."
         }
       />
       <Notice error={error} />
@@ -413,10 +410,10 @@ function Overview({
           <p>
             {maker
               ? company?.status === "approved"
-                ? "Register a product, generate or upload QR images, then submit the complete batch to the certifying body. Track each decision in one place."
+                ? "Register a product for Admin review. Save batch drafts, fund your wallet and submit paid batches for Admin approval."
                 : company?.reason ||
-                  "Check your registration information and supporting documents. Product and batch creation open after the certifying body approves your company."
-              : "Inspect company documents, product details and QR values before making a decision. Rejection reasons are shared with the manufacturer."}
+                  "Check your registration information and supporting documents. Product and batch creation open after Admin approves your company."
+              : "Check company documents and product registration details once. Rejection reasons are shared with the manufacturer."}
           </p>
           <div className="ad-actions">
             {maker && <Status value={company?.status || "pending"} />}
@@ -442,9 +439,9 @@ function Overview({
             {!maker && (
               <button
                 className="ad-button"
-                onClick={() => go("QR batch reviews")}
+                onClick={() => go("Product registrations")}
               >
-                Review QR batches ↗
+                Verify product registrations ↗
               </button>
             )}
           </div>
@@ -468,13 +465,13 @@ function Overview({
               </h2>
               <p>
                 {maker
-                  ? "Approval status from your product records"
+                  ? "Eligibility from verified product registration"
                   : "Oldest pending applications first"}
               </p>
             </div>
             <button
               className="ad-text-button"
-              onClick={() => go(maker ? "QR batches" : "Company applications")}
+              onClick={() => go(maker ? "Batches" : "Company applications")}
             >
               View all ↗
             </button>
@@ -490,7 +487,7 @@ function Overview({
                 <button
                   className="ad-summary-row"
                   key={item.id}
-                  onClick={() => go("QR batches")}
+                  onClick={() => go("Batches")}
                 >
                   <span>
                     <strong>{item.product.name}</strong>
@@ -542,19 +539,19 @@ function Overview({
             ? [
                 [
                   "Company approval",
-                  "the certifying body reviews registration and supporting information.",
+                  "Admin reviews your company registration and supporting documents.",
                 ],
                 [
                   "Products & QR batches",
                   "Add accurate product details and submit a QR batch.",
                 ],
                 [
-                  "Batch decision",
-                  "the certifying body approves or rejects every code in the batch.",
+                  "Product registration",
+                  "Admin checks product registration details against official records.",
                 ],
                 [
                   "Customer verification",
-                  "Eligible, approved and activated codes can verify as genuine.",
+                  "Save a draft, pay from your wallet and submit to Admin. Approved paid codes can then be verified.",
                 ],
               ]
             : [
@@ -563,8 +560,8 @@ function Overview({
                   "Check registration details and supporting evidence.",
                 ],
                 [
-                  "Review QR batches",
-                  "Inspect product records, dates and uploaded or generated codes.",
+                  "Verify product registrations",
+                  "Confirm the product and registration number once, rather than reviewing each batch.",
                 ],
                 [
                   "Investigate product reports",
@@ -586,6 +583,66 @@ function Overview({
           ))}
         </div>
       </div>
+    </>
+  );
+}
+
+function OfficerOverview({ go }: { go: (page: string) => void }) {
+  const { state, user } = useStore();
+  const cards = [
+    {
+      title: "Manufacturers",
+      count: state.manufacturers.length,
+      icon: "business-outline",
+    },
+    { title: "Products", count: state.products.length, icon: "cube-outline" },
+    {
+      title: "Product reports",
+      count: state.reports.filter((item) => item.status !== "resolved").length,
+      icon: "flag-outline",
+    },
+  ];
+  return (
+    <>
+      <PageHeading
+        title={`${user?.organization || "Regulatory"} oversight`}
+        description="Read product registration information and customer reports for your certifying body."
+      />
+      <div className="ad-metrics">
+        {cards.map((card) => (
+          <button
+            type="button"
+            className="ad-metric"
+            key={card.title}
+            onClick={() => go(card.title)}
+            style={{ textAlign: "left", cursor: "pointer" }}
+          >
+            <Icon name={card.icon} color={C.red} />
+            <strong>{card.count}</strong>
+            <span>{card.title}</span>
+          </button>
+        ))}
+      </div>
+      <section className="ad-panel ad-padded">
+        <h2>Product information and reports</h2>
+        <p className="ad-muted" style={{ marginTop: 12, lineHeight: 1.8 }}>
+          View relevant manufacturers, declared product details, registration
+          numbers and reported concerns. Admin manages company, product and
+          batch decisions. Commercial analytics, customer payment activity and
+          company documents are not part of this workspace.
+        </p>
+        <div className="ad-actions" style={{ marginTop: 20 }}>
+          <button
+            className="ad-button ad-primary"
+            onClick={() => go("Product reports")}
+          >
+            View product reports
+          </button>
+          <button className="ad-button" onClick={() => go("Products")}>
+            View registered products
+          </button>
+        </div>
+      </section>
     </>
   );
 }

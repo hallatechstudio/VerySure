@@ -1,3 +1,4 @@
+import { AllergyPreferences } from "./AllergyPreferences";
 import React, { useRef, useState } from "react";
 import {
   View,
@@ -15,7 +16,8 @@ import { useStore } from "./store";
 import { uploadPhoto } from "./api";
 import {
   Verification,
-  type Report,
+  verificationProductName,
+  verificationLabel,
   type Message,
   type Notification,
   uid,
@@ -23,13 +25,12 @@ import {
 } from "./domain";
 import { useMobileList } from "./mobileData";
 import { MobileListFooter } from "./MobileListFooter";
-import { ReportHistory } from "./ReportHistory";
+import { MyReports } from "./MyReports";
 import { ChangePassword } from "./ChangePassword";
 import { bestEffortLocation } from "./device";
 import { Badge, Button, C, Empty, Field, Icon, S } from "./theme";
-import { ReportPhoto } from "./ReportPhoto";
 export function History({ onOpen }: { onOpen: (v: Verification) => void }) {
-  const { user } = useStore();
+  const { user, state } = useStore();
   const isRetailer = ["retailer", "wholesaler"].includes(user!.role);
   const [filter, setFilter] = useState("ALL");
   const [query, setQuery] = useState("");
@@ -59,16 +60,16 @@ export function History({ onOpen }: { onOpen: (v: Verification) => void }) {
         onChangeText={setQuery}
       />
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-        {["ALL", "GENUINE", "FAKE", "UNKNOWN"].map((f) => (
+        {["ALL", "GENUINE", "UNCONFIRMED"].map((f) => (
           <Pressable
-            key={f}
+            key={f === "ALL" ? "All results" : verificationLabel(f)}
             onPress={() => setFilter(f)}
             style={[S.pill, { backgroundColor: filter === f ? C.ink : C.sand }]}
           >
             <Text
               style={[S.small, { color: filter === f ? "white" : C.muted }]}
             >
-              {f}
+              {f === "ALL" ? "All results" : verificationLabel(f)}
             </Text>
           </Pressable>
         ))}
@@ -90,7 +91,9 @@ export function History({ onOpen }: { onOpen: (v: Verification) => void }) {
               <Badge text={v.verdict} />
               <Icon name="chevron-forward" size={16} />
             </View>
-            <Text style={S.h3}>{v.details?.product.name || v.code}</Text>
+            <Text style={S.h3}>
+              {verificationProductName(v, state.products)}
+            </Text>
             <Text style={S.small}>{v.code}</Text>
             <View style={S.between}>
               <Text style={S.small}>
@@ -128,7 +131,7 @@ export function Reports({ prefill }: { prefill?: Verification }) {
   const [submitError, setSubmitError] = useState("");
   const [validationAttempted, setValidationAttempted] = useState(false);
   const submitting = useRef(false);
-  const records = useMobileList<Report>("/api/mobile/reports");
+  const [submittedReportId, setSubmittedReportId] = useState("");
   const attempt = useRef<
     { signature: string; key: string; photoId?: string } | undefined
   >(undefined);
@@ -174,7 +177,7 @@ export function Reports({ prefill }: { prefill?: Verification }) {
     try {
       const signature = JSON.stringify([
         product.trim(),
-        code.trim(),
+        code,
         description.trim(),
         photo,
       ]);
@@ -189,19 +192,21 @@ export function Reports({ prefill }: { prefill?: Verification }) {
       const photoId = submission.photoId;
       const report = await request<{ id: string }>("/api/reports", "POST", {
         product: product.trim(),
-        code: code.trim(),
+        code,
         description: description.trim(),
         photoId,
         location,
         idempotencyKey: submission.key,
       });
+      setSubmittedReportId(report.id);
       setProduct("");
       setCode("");
       setDescription("");
       setPhoto(undefined);
       setValidationAttempted(false);
       attempt.current = undefined;
-      const confirmation = `Report submitted for regulator review. Reference: ${report.id.slice(0, 8)}. You can follow its status below.`;
+      const confirmation =
+        "Report submitted for regulator review. You can follow its status below.";
       setFeedback(confirmation);
       if (Platform.OS !== "web") Alert.alert("Report submitted", confirmation);
     } catch (e) {
@@ -348,29 +353,10 @@ export function Reports({ prefill }: { prefill?: Verification }) {
           in your profile.
         </Text>
       </View>
-      <Text style={S.h2}>
-        {isRetailer ? "Your stock reports" : "Your reports"}
-      </Text>
-      {records.items.map((r) => (
-        <View key={r.id} style={S.card}>
-          <View style={S.between}>
-            <Text style={[S.h3, { flex: 1 }]}>{r.product}</Text>
-            <Badge text={r.status} />
-          </View>
-          <Text style={S.text}>{r.description}</Text>
-          <ReportHistory report={r} />
-          {r.photo && <ReportPhoto uri={r.photo} product={r.product} />}
-          <Text style={S.small}>{new Date(r.date).toLocaleString()}</Text>
-        </View>
-      ))}
-      {!records.busy && !records.items.length && (
-        <Empty
-          icon="flag-outline"
-          title="No reports yet"
-          body="Your reports and their status will appear here."
-        />
-      )}
-      <MobileListFooter list={records} label="Load older reports" />
+      <MyReports
+        key={submittedReportId || "my-reports"}
+        isRetailer={isRetailer}
+      />
     </View>
   );
 }
@@ -730,6 +716,7 @@ export function Profile() {
       )}
       <Text style={S.small}>Email · {user!.email}</Text>
       <Button title="Save profile" onPress={() => save()} busy={busy} />
+      {["consumer", "retailer"].includes(user!.role) && <AllergyPreferences />}
       <ChangePassword />
       <View style={S.card}>
         <View style={S.between}>

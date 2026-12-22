@@ -17,6 +17,7 @@
     "@expo/vector-icons": "^15.0.3",
     "expo": "~55.0.32",
     "expo-camera": "~55.0.0",
+    "expo-clipboard": "~55.0.17",
     "expo-font": "~55.0.0",
     "expo-image-picker": "~55.0.0",
     "expo-location": "~55.1.15",

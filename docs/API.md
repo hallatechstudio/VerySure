@@ -135,14 +135,14 @@ Manufacturer code pagination: `GET /api/manufacturer/codes` accepts optional `cu
 ### QR-only batch approval (6 November 2026)
 
 - `POST /api/manufacturer/qr-images`: approved manufacturer, one PNG/JPEG/WebP QR image, at most 5 MB. Returns `photoId` and exact decoded `value`. Stored images are sanitized and persisted.
-- `POST /api/batches`: optional `qrImageIds` must refer to the manufacturer’s uploads. If absent, generates new QR codes. Every batch starts `pending`.
+- `POST /api/batches`: optional `qrImageIds` must refer to the manufacturer’s uploads. If absent, generates new QR codes. New batches require one-time verified product registration and start eligible (`approved`); see the 14 December workflow below.
 - `GET /api/monitor/batches/:id/codes?cursor=...`: assigned agency only; paginated inspection with signed image links.
-- `POST /api/monitor/batches/:id/review`: assigned regulator only, `status: approved|rejected`, reason required for rejection. The decision covers the whole batch, is audited, and notifies its manufacturer. Admin cannot bypass batch approval.
+- `POST /api/monitor/batches/:id/review`: retired (410 for officers). Verify product registration once through `POST /api/monitor/products/:id/review` instead.
 - Pending/rejected/legacy non-QR codes return Unknown; only approved, activated QR batches can verify as Genuine. Values are case-sensitive; generated VS identifiers tolerate case differences for manual entry. QR URLs are not fetched.
 
 ### Manufacturer batch activation
 
-`POST /api/manufacturer/batches/:id/pay` accepts an empty body. Only the approved owning manufacturer can pay. NAFDAC approval and an active batch are required. The server debits the stored `activationFeeKobo`, records a charge/audit event and sets `paidAt` in one transaction. Wallet and batch row locks make retries safe; subsequent calls return `alreadyPaid: true` without a second debit. Insufficient balance returns 402 without partial writes. The client cannot set the amount.
+`POST /api/manufacturer/batches/:id/pay` accepts an empty body. Only the approved owning manufacturer can pay. Verified product registration, batch eligibility and an active batch are required. The server debits the stored `activationFeeKobo`, records a charge/audit event and sets `paidAt` in one transaction. Wallet and batch row locks make retries safe; subsequent calls return `alreadyPaid: true` without a second debit. Insufficient balance returns 402 without partial writes. The client cannot set the amount.
 
 `MANUFACTURER_BATCH_FEE_KOBO` defaults to 100000 and affects newly submitted batches only. Existing batches are migrated with zero fee to avoid retroactive charges. QR results remain Unknown for approved new batches until activation payment; no scan ever debits a buyer wallet.
 
@@ -158,7 +158,7 @@ The redesigned Admin workspace also uses `GET /api/admin/overview` (database cou
 - `POST /api/photos`: additionally returns a signed `url`; image validation/storage are unchanged. `GET /api/photos/:id/link` renews the owner's signed picture link.
 - `PATCH /api/reports/:id/status`: existing `status` plus optional `expectedStatus`, internal `note`, nullable `assignedToId`. NAFDAC/Admin only. Stale status returns 409; assignment must target an active NAFDAC/Admin account. Updates create case history/audit records; status changes notify the reporter and new assignments notify the reviewer.
 - `GET /api/reports/:id/history`: oversight or report owner; up to 500 chronological updates. Owner responses omit internal notes, reviewer IDs and assignments. `GET /api/reports/assignees`: oversight-only active reviewer directory.
-- `GET /api/analytics?days=30`: 1–90 days, web roles only. Manufacturer queries are scoped by product ownership. Returns scan/consented-location counts, verdicts, UTC daily counts, all-time product/batch totals and either manufacturer enquiry counts or oversight report counts. No payment data is changed.
+- `GET /api/analytics?days=30`: 1–90 days, web roles only. Manufacturer queries are scoped by product ownership. Returns scan/consented-location counts, verdicts, UTC daily counts, all-time product/batch totals, approximate check areas (≈11 km grid), most-checked products and suspicious activity (non-genuine checks, blocked codes, recalled batches), and either manufacturer enquiry counts or oversight report counts. No payment data is changed.
 - `GET /api/admin/users?search=&role=&cursor=`: admin only, 50 users/page plus matching total and next cursor; password hashes are never returned.
 - `GET /api/admin/audit?search=&cursor=`: admin only, action/actor/target search, 50 records/page and next cursor.
 
@@ -222,3 +222,70 @@ The redesigned Admin workspace also uses `GET /api/admin/overview` (database cou
 - `POST /api/services/orders/:id/verify` verifies an owned payment. The Paystack callback and signed webhook also reconcile it. Exact amount/currency/domain checks and transaction locks prevent duplicate subscription grants. Each successful payment grants one calendar month, extending an unexpired membership; renewal is manual.
 - `POST /api/services/check` accepts `{ code, concerns: string[] }`. Only subscribed Consumer/Retailer accounts can check active, approved manufacturer product records. Results include declarations, matching concerns and limitations; no match is not a safety guarantee. See [wallet and service testing notes](WALLETS-AND-PAID-SERVICES.md) for fictional local QR fixtures.
 - Apply migration `20261208010000_customer_services` for subscription orders and memberships. See WALLETS-AND-PAID-SERVICES.md.
+
+## One-time product registration — 14 December 2026
+
+This supersedes the earlier repeated QR-batch review workflow. The assigned body verifies each product registration once. POST /api/batches then creates eligible batches for that product without another regulatory decision. New product registrations are pending; Manufacturer and Admin cannot self-verify them. GET /api/workspace/products supports the registrationStatus filter. Edits to unused product records reset verification, and records with batches/scans remain immutable. Prior approved batches are used to carry forward existing product verification without discarding recalls, rejected batches or fee history. See [the complete workflow](PRODUCT-REGISTRATION-AND-BATCHES.md).
+
+## Existing printed QR values — 14 December 2026
+
+POST /api/batches accepts existingCodes (1–5,000 single-line QR strings, up to 2,048 characters each) instead of qrImageIds. The supplied quantity must match the number of unique codes. Neither source is silently combined with generation. Exact payloads, including leading zeroes, case and significant spaces, are preserved in image import, list import and verification. Duplicates already registered anywhere return 409 without partial writes or reassignment. Both import paths retain one-time product registration and activation requirements. Barcode support and codes shared by several items are outside the confirmed scope. See [the manufacturer flow](PRODUCT-REGISTRATION-AND-BATCHES.md).
+
+## Compact mobile report history — 14 December 2026
+
+GET /api/mobile/reports remains restricted to the signed-in Consumer/Retailer/Wholesaler's reports. It supports search across product name, product code and report description; optional status=open|investigating|resolved; cursor pagination; and limit (default 10, maximum 50). The response includes total matching reports, items, and nextCursor. Internal reviewer assignments stay excluded. Mobile history now uses compact two-line previews, search/status tabs, an exact matching count and Load more reports. Selecting a report opens its full description, code, submitted photo and existing case-history controls. Successful submissions reset the history filters so the newly submitted report appears in the newest-first list. No reports were seeded into the review database for this UI change; the 23-report pagination scenario is an isolated automated fixture.
+
+
+## 17 December 2026 workflow update
+
+The current manufacturer journey and endpoint permissions are documented in PRODUCT-REGISTRATION-AND-BATCHES.md. This supersedes earlier officer approval instructions: Admin now reviews company applications, product registrations and submitted paid batches. New batches start as drafts; wallet payment and submission are atomic, and returned paid drafts can be corrected/resubmitted without another charge. The manufacturer document endpoint supports private PDF/image uploads through authenticated Cloudinary storage. Regulators have read-only assigned oversight and cannot access company documents, commercial analytics or scan exports.
+
+## Allergen and ingredient trial (17 December 2026)
+
+Consumers and retailers each receive three successful declaration checks per account, shared across allergen and ingredient services. The lifetime allowance is stored on User.serviceTrialUsed and does not reset on reinstall, logout or subscription expiry. Active subscribers do not consume trial checks. Standard QR verification remains free.
+
+GET /api/services/catalog returns trial.limit, trial.used and trial.remaining alongside membership. POST /api/services/check accepts an optional idempotencyKey; the current mobile client always supplies one. Repeated requests with the same user/key/input return the saved result without another decrement; different input with a reused key returns 409. User-row locking prevents concurrent requests exceeding three. Invalid or ineligible products do not consume a check. Once exhausted without active membership, new checks return 403 with code SUBSCRIPTION_REQUIRED. Trial checks never debit a wallet or create a payment.
+
+Mobile navigation is named Allergen and ingredient checks. The subscription prompt appears only when an exhausted user attempts another check; it retains Copy link and Continue in browser. Subscription requirements are disclosed in the introductory text.
+
+
+### Automatic manufacturer QR batch drafts
+
+- `GET /api/manufacturer/batch-drafts` returns the signed-in manufacturer's unfinished editor drafts and closed draft IDs for cache reconciliation.
+- `PATCH /api/manufacturer/batch-drafts/:uuid` saves incomplete batch fields, QR source, imported image references and exact QR values. Only the owner can read/write. No wallet debit or QR registration happens here.
+- `DELETE /api/manufacturer/batch-drafts/:uuid` deletes an unfinished editor draft. Tombstones stop delayed autosaves from recreating it.
+- `POST /api/batches` accepts optional `draftId`. Next validates all required fields, creates the payable batch once, and closes the editor draft atomically. Retrying the same draft returns its existing batch.
+- `DELETE /api/manufacturer/batches/:uuid/draft` removes an owned unpaid batch draft and its unsubmitted QR codes. Paid/submitted records are protected.
+- Web Step 1 auto-saves after a short typing pause and keeps a per-account local recovery copy immediately. Save and close / Next explicitly flush server saving. Step 2 shows the stored batch fee and current wallet balance, with Make Payment and Top Up. Next never debits the wallet. Make Payment retains confirmation, one-time settlement and Admin review.
+
+
+### Mobile scan-first product checks
+
+Camera QR and supported retail-barcode reads immediately call verification; manual entry remains available. Codes only return genuine when they match an eligible Verysure record. Retail barcodes do not establish per-item uniqueness.
+
+The product result shows identity, manufacturer approval status and an available manufacturer reference photo. Ingredients and Allergies open checks for that scanned code; Pictures shows reference images without a subscription. More → Allergen and ingredient checks opens the same scanner and product-result actions as Verify. The visible trial counter remains hidden. Three successful ingredient/allergen requests per account remain enforced server-side, shared across these checks. The fourth request prompts for subscription; invalid checks and idempotent retries do not consume extra allowance. Ordinary verification remains free. Composition matching uses manufacturer declarations and does not establish allergy safety.
+
+
+### Verification history product names
+
+Verification records now save `productName` when a registered code is checked. `/api/verify`, `/api/state` and `/api/history` retain this name after the product or manufacturer is removed. History search includes the saved name. Names are backfilled from existing product links during migration; a missing legacy name is shown as “Product record unavailable” for a confirmed historical check rather than describing it as unregistered. Historical verdicts remain unchanged; this does not restore deleted codes for new scans.
+
+
+### Batch/carton QR and barcode model
+
+- `POST /api/manufacturer/code-images`: decode PNG/JPEG/WebP to `{value,type,format,reference}` without a Photo row or stored image bytes. Existing `/qr-images` is a legacy compatibility path.
+- `POST /api/batches`: explicit `codeLevel` (`batch` or `carton`), `cartonCount`, `unitsPerCarton`; optional `codes` descriptors, `existingCodes` or legacy `qrImageIds` are mutually exclusive. `type` accepts QR/barcode; `format` records the symbology. Batch-level generation creates one shared code, carton-level generation creates one per carton. `quantity` remains the number of registered symbols for compatibility; `unitCount` tracks physical units. Older clients omitting `codeLevel` retain item-level semantics.
+- `GET /api/manufacturer/code-render?value=...`: authorized owner/Admin/assigned body can render a registered symbol as a PNG data URL; no generated image is persisted.
+- Verification, ingredient checks and report routing accept registered QR/barcode values. UPC/EAN aliases are resolved without normalizing arbitrary QR values; cross-batch conflicts are rejected.
+- Monitor payloads omit carton/unit volumes and payment information. Existing approval/payment and free-scan policies are unchanged.
+
+
+### Saved allergies (mobile consumers and retailers)
+
+- `GET /api/allergy-preferences`: returns the authenticated buyer's private saved allergy list.
+- `PUT /api/allergy-preferences`: `{ "allergies": ["coconut", "milk"] }`; at most 30 names, 80 characters each. Normalizes and deduplicates names; an empty list clears preferences. No other account can be targeted.
+- `POST /api/services/check`: for automatic scan checks, send `{ "code": "<scanned value>", "useSavedAllergies": true, "verificationId": "<own genuine scan UUID>" }`. Uses server-saved preferences; returns `matches`, indexed `ingredientMatches`, and the exact checked declaration. The same scan/preferences/declaration combination is idempotent. Existing manual-check clients remain supported.
+- Successful automatic checks use the existing three-check allowance or an active subscription. Missing declarations and invalid scans do not consume the allowance. Free product verification remains separate.
+- Preferences are excluded from shared user lists, regulator views and analytics. Text matching highlights manufacturer declarations and does not establish allergy safety or rule out cross-contact.
+
+Mobile testing: More → My profile / Business profile → My allergies → add and save an allergy → scan a confirmed product with that declared ingredient. Check the highlighted ingredient and named allergy warning; open the same result again to confirm the allowance is not consumed twice.

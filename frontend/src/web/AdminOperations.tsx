@@ -3,6 +3,7 @@ import { api } from "../api";
 import { useStore } from "../store";
 import { ReportPhoto } from "../ReportPhoto";
 import { type Notification } from "../domain";
+import { C } from "../theme";
 import {
   Empty,
   Info,
@@ -371,7 +372,87 @@ type Analytics = {
   batches: { approvalStatus: string; _count: number }[];
   reports: { status: string; _count: number }[];
   daily: { day: string; count: number }[];
+  topProducts: {
+    productId: string;
+    name: string;
+    scans: number;
+    genuine: number;
+    suspicious: number;
+  }[];
+  areas: { label: string; scans: number }[];
+  suspicious: {
+    total: number;
+    blockedCodes: number;
+    recalledBatches: number;
+    byProduct: { productId: string; name: string; count: number }[];
+    recent: {
+      id: string;
+      code: string;
+      verdict: string;
+      reason: string;
+      product: string | null;
+      at: string;
+    }[];
+  };
 };
+function Donut({
+  data,
+  size = 128,
+}: {
+  data: { label: string; value: number; color: string }[];
+  size?: number;
+}) {
+  const total = data.reduce((sum, item) => sum + item.value, 0);
+  let cumulative = 0;
+  return (
+    <svg
+      viewBox="0 0 36 36"
+      width={size}
+      height={size}
+      role="img"
+      aria-label="Checks by result"
+    >
+      <circle
+        cx="18"
+        cy="18"
+        r="15.9155"
+        fill="none"
+        stroke={C.line}
+        strokeWidth="4"
+      />
+      {total > 0 &&
+        data.map((item) => {
+          const share = (item.value / total) * 100;
+          const segment = (
+            <circle
+              key={item.label}
+              cx="18"
+              cy="18"
+              r="15.9155"
+              fill="none"
+              stroke={item.color}
+              strokeWidth="4"
+              strokeDasharray={`${share} ${100 - share}`}
+              transform={`rotate(${cumulative * 3.6 - 90} 18 18)`}
+            />
+          );
+          cumulative += share;
+          return segment;
+        })}
+      <text
+        x="18"
+        y="18"
+        textAnchor="middle"
+        dominantBaseline="central"
+        fontSize="6.5"
+        fontWeight="700"
+        fill={C.ink}
+      >
+        {total.toLocaleString()}
+      </text>
+    </svg>
+  );
+}
 export function AdminAnalytics() {
   const { user } = useStore();
   const manufacturer = user?.role === "manufacturer";
@@ -393,6 +474,11 @@ export function AdminAnalytics() {
   useEffect(() => {
     void load();
   }, [days]);
+  const pie = [
+    { label: "Genuine product", color: C.green, value: data?.verdicts.find(item => item.verdict === "GENUINE")?._count || 0 },
+    { label: "Unconfirmed product", color: C.amber, value: data?.verdicts.filter(item => ["FAKE", "UNKNOWN"].includes(item.verdict)).reduce((total, item) => total + item._count, 0) || 0 },
+  ];
+  const pieTotal = pie.reduce((sum, item) => sum + item.value, 0);
   return (
     <>
       <PageHeading
@@ -430,7 +516,7 @@ export function AdminAnalytics() {
                     ["Scans", data.scans],
                     ["Scans with location", data.locations],
                     ["Products all time", data.products],
-                    ...data.verdicts.map((item) => [item.verdict, item._count]),
+                    ...pie.map((item) => [item.label, item.value]),
                     ...data.reports.map((item) => [
                       `Report ${item.status}`,
                       item._count,
@@ -441,6 +527,18 @@ export function AdminAnalytics() {
                     ]),
                     ["UTC date", "Scans"],
                     ...data.daily.map((item) => [item.day, item.count]),
+                    ["Suspicious checks", data.suspicious.total],
+                    ["Blocked codes", data.suspicious.blockedCodes],
+                    ["Recalled batches", data.suspicious.recalledBatches],
+                    ["Area", "Checks"],
+                    ...data.areas.map((item) => [item.label, item.scans]),
+                    ["Product", "Checks", "Genuine", "Suspicious"],
+                    ...data.topProducts.map((item) => [
+                      item.name,
+                      item.scans,
+                      item.genuine,
+                      item.suspicious,
+                    ]),
                   ]);
               }}
             >
@@ -455,6 +553,7 @@ export function AdminAnalytics() {
           <div className="ad-metrics">
             {[
               ["Product checks", data.scans],
+              ["Suspicious checks", data.suspicious.total],
               ["Location shared", data.locations],
               ["Products all time", data.products],
               [
@@ -509,7 +608,54 @@ export function AdminAnalytics() {
           <div className="ad-two-columns">
             <div className="ad-panel">
               <div className="ad-panel-heading">
-                <h2>Verification results</h2>
+                <div>
+                  <h2>Verification results</h2>
+                  <p>Share of checks by result.</p>
+                </div>
+              </div>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 22,
+                  flexWrap: "wrap",
+                  marginBottom: 14,
+                }}
+              >
+                <Donut data={pie} />
+                <ul
+                  style={{
+                    listStyle: "none",
+                    margin: 0,
+                    padding: 0,
+                    display: "grid",
+                    gap: 9,
+                  }}
+                >
+                  {pie.map((item) => (
+                    <li
+                      key={item.label}
+                      style={{ display: "flex", alignItems: "center", gap: 8 }}
+                    >
+                      <span
+                        style={{
+                          width: 10,
+                          height: 10,
+                          borderRadius: 3,
+                          background: item.color,
+                          display: "inline-block",
+                        }}
+                      />
+                      <Status value={item.label} />
+                      <strong>{item.value.toLocaleString()}</strong>
+                      <span style={{ color: C.muted }}>
+                        {pieTotal
+                          ? `${Math.round((item.value / pieTotal) * 100)}%`
+                          : "0%"}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
               </div>
               <table className="ad-table">
                 <thead>
@@ -519,15 +665,10 @@ export function AdminAnalytics() {
                   </tr>
                 </thead>
                 <tbody>
-                  {["GENUINE", "FAKE", "UNKNOWN"].map((value) => (
-                    <tr key={value}>
-                      <td>
-                        <Status value={value} />
-                      </td>
-                      <td>
-                        {data.verdicts.find((item) => item.verdict === value)
-                          ?._count || 0}
-                      </td>
+                  {pie.map((item) => (
+                    <tr key={item.label}>
+                      <td>{item.label}</td>
+                      <td>{item.value}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -537,7 +678,7 @@ export function AdminAnalytics() {
               <div className="ad-panel-heading">
                 <h2>
                   {manufacturer
-                    ? "Batch approval status"
+                    ? "Batch eligibility status"
                     : "Review and investigation"}
                 </h2>
               </div>
@@ -577,6 +718,144 @@ export function AdminAnalytics() {
                 />
               )}
             </div>
+          </div>
+          <div className="ad-panel">
+            <div className="ad-panel-heading">
+              <div>
+                <h2>Where products are checked</h2>
+                <p>
+                  Approximate areas (about 11 km) from scans that shared a
+                  location in the selected period.
+                </p>
+              </div>
+            </div>
+            {data.areas.length ? (
+              <div className="ad-chart">
+                {data.areas.map((item) => (
+                  <div className="ad-chart-row" key={item.label}>
+                    <span>{item.label}</span>
+                    <div>
+                      <i
+                        style={{
+                          width: `${Math.max(1, (item.scans / Math.max(...data.areas.map((row) => row.scans))) * 100)}%`,
+                        }}
+                      />
+                    </div>
+                    <strong>{item.scans}</strong>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty
+                title="No shared locations yet"
+                text="Areas appear once scans include a location."
+                icon="location-outline"
+              />
+            )}
+          </div>
+          <div className="ad-panel">
+            <div className="ad-panel-heading">
+              <div>
+                <h2>
+                  {manufacturer ? "Product interest" : "Most-checked products"}
+                </h2>
+                <p>
+                  {manufacturer ? "Your product" : "Product"} checks in the
+                  selected period, ranked by volume.
+                </p>
+              </div>
+            </div>
+            {data.topProducts.length ? (
+              <table className="ad-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>Checks</th>
+                    <th>Genuine</th>
+                    <th>Suspicious</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.topProducts.map((item) => (
+                    <tr key={item.productId}>
+                      <td>{item.name}</td>
+                      <td>{item.scans}</td>
+                      <td>{item.genuine}</td>
+                      <td>{item.suspicious}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <Empty
+                title="No checks in this period"
+                text="Product interest appears after scans are recorded."
+                icon="cube-outline"
+              />
+            )}
+          </div>
+          <div className="ad-panel">
+            <div className="ad-panel-heading">
+              <div>
+                <h2>Suspicious activity</h2>
+                <p>
+                  Non-genuine checks, blocked codes and recalled batches for the
+                  selected period.
+                </p>
+              </div>
+            </div>
+            {data.suspicious.byProduct.length ? (
+              <table className="ad-table">
+                <thead>
+                  <tr>
+                    <th>Product</th>
+                    <th>Suspicious checks</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.suspicious.byProduct.map((item) => (
+                    <tr key={item.productId}>
+                      <td>{item.name}</td>
+                      <td>{item.count}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <Empty
+                title="No suspicious checks recorded"
+                text="Non-genuine results will be listed here."
+                icon="alert-circle-outline"
+              />
+            )}
+            <p className="ad-muted">
+              Blocked codes: {data.suspicious.blockedCodes} · Recalled batches:{" "}
+              {data.suspicious.recalledBatches}
+            </p>
+            {!!data.suspicious.recent.length && (
+              <table className="ad-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Product</th>
+                    <th>Result</th>
+                    <th>Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.suspicious.recent.map((item) => (
+                    <tr key={item.id}>
+                      <td>{date(item.at)}</td>
+                      <td>{item.product || "Unknown code"}</td>
+                      <td>
+                        <Status value={item.verdict} />
+                      </td>
+                      <td>{item.reason}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </>
       )}

@@ -1,3 +1,4 @@
+import { activeAgency } from "./certifying-bodies.js";
 import { randomBytes, randomInt, randomUUID } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
@@ -15,7 +16,6 @@ import {
 } from "./security.js";
 import { registration, text, location } from "./validation.js";
 import { deliverOtp } from "./providers.js";
-import { activeAgency } from "./certifying-bodies.js";
 declare module "fastify" {
   interface FastifyRequest {
     actor: User;
@@ -221,7 +221,10 @@ export async function authRoutes(app: FastifyInstance) {
         403,
       );
       const data = registration.parse(req.body);
-      if (data.role === "manufacturer")
+      if (
+        data.role === "manufacturer" &&
+        (req.body as Record<string, unknown>).agency !== undefined
+      )
         requireValue(
           await activeAgency(data.agency),
           "Choose an active certifying body.",
@@ -319,13 +322,6 @@ export async function authRoutes(app: FastifyInstance) {
           category?: string;
         };
         let id = String(randomInt(100000, 1000000));
-        if (data.role === "manufacturer")
-          requireValue(
-            await tx.certifyingBody.findFirst({
-              where: { code: data.agency, active: true },
-            }),
-            "The selected certifying body is no longer active. Request a new code.",
-          );
         while (await tx.user.findUnique({ where: { id } }))
           id = String(randomInt(100000, 1000000));
         await tx.user.create({

@@ -1,8 +1,11 @@
 import React, { useState } from "react";
 import { Text, View } from "react-native";
 import { useStore } from "./store";
-import { ReferencePictures, type ReferencePicture } from "./ReferencePictures";
-import { ReportPhoto } from "./ReportPhoto";
+import {
+  CompanyDocuments,
+  DocumentLinks,
+  type CompanyDocument,
+} from "./CompanyDocuments";
 import { Badge, Button, Field, S } from "./theme";
 export function CompanyApplication() {
   const { state, user, request, busy } = useStore();
@@ -10,7 +13,7 @@ export function CompanyApplication() {
   const [name, setName] = useState(profile?.name || "");
   const [rc, setRc] = useState(profile?.rc || "");
   const [category, setCategory] = useState(profile?.category || "");
-  const [pictures, setPictures] = useState<ReferencePicture[]>(
+  const [pictures, setPictures] = useState<CompanyDocument[]>(
     (profile?.documentPhotoIds || []).map((id, i) => ({
       id,
       uri: profile?.documents?.[i] || "",
@@ -57,19 +60,13 @@ export function CompanyApplication() {
       />
       <Text style={S.h3}>Supporting documents</Text>
       <Text style={S.small}>
-        Upload clear pictures of registration and supporting documents. the certifying body
-        can open them during review. Image files only.
+        Upload your existing CAC / RC certificate and supporting documents.
+        Admin will review your company application before product submission.
       </Text>
       {approved ? (
-        profile.documents?.map((uri) => (
-          <ReportPhoto
-            key={uri}
-            uri={uri}
-            product="company supporting document"
-          />
-        ))
+        <DocumentLinks urls={profile.documents || []} />
       ) : (
-        <ReferencePictures
+        <CompanyDocuments
           value={pictures}
           onChange={setPictures}
           onBusy={setUploading}
@@ -79,8 +76,8 @@ export function CompanyApplication() {
         <Button
           title={
             profile.status === "rejected"
-              ? "Correct & resubmit to the certifying body"
-              : "Save & submit to the certifying body"
+              ? "Correct & resubmit to Admin"
+              : "Save & submit to Admin"
           }
           busy={busy}
           disabled={uploading}
@@ -94,7 +91,7 @@ export function CompanyApplication() {
                 documentPhotoIds: pictures.map((item) => item.id),
               });
               setFeedback(
-                "Application submitted to the certifying body. Product access unlocks after approval.",
+                "Application submitted to Admin. Product access unlocks after approval.",
               );
             } catch (e) {
               setFeedback((e as Error).message);

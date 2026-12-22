@@ -43,7 +43,7 @@ export const productInput = z
 export async function ownPhotos(tx: Tx, userId: string, ids: string[]) {
   requireValue(
     (await tx.photo.count({
-      where: { id: { in: ids }, userId, qrValue: null },
+      where: { id: { in: ids }, userId, qrValue: null, kind: "image" },
     })) === ids.length,
     "Choose reference pictures uploaded by your account.",
     400,
@@ -58,6 +58,9 @@ export function productDto(product: Product) {
     description: product.description,
     unit: product.unit,
     regulatory: product.regulatory,
+    registrationStatus: product.registrationStatus,
+    registrationReviewedAt: product.registrationReviewedAt?.toISOString(),
+    registrationReason: product.registrationReason,
     sizeValue: product.sizeValue,
     sizeUnit: product.sizeUnit,
     country: product.country,
@@ -75,6 +78,19 @@ export async function workspaceRoutes(app: FastifyInstance) {
     const own = await db.photo.findFirst({
       where: { id, userId: req.actor.id },
     });
+    const document = await db.photo.findFirst({
+      where: { id, kind: "document" },
+      select: { userId: true },
+    });
+    requireValue(
+      !document ||
+        document.userId === req.actor.id ||
+        req.actor.role === "admin",
+      "Document not found.",
+      404,
+    );
+    const companyDocument = await db.manufacturer.findFirst({ where: { documentPhotoIds: { has: id } }, select: { id: true } });
+    requireValue(!companyDocument || companyDocument.id === req.actor.id || req.actor.role === "admin", "Document not found.", 404);
     const oversight = ["admin", "monitor"].includes(req.actor.role);
     // Company registration documents stay private even if an image was also
     // attached to a product record. Buyers cannot renew document links.
@@ -183,8 +199,34 @@ export async function workspaceRoutes(app: FastifyInstance) {
           );
           if (input) await ownPhotos(tx, req.actor.id, input.referencePhotoIds);
           if (input)
-            await tx.product.update({ where: { id: targetId }, data: input });
+            await tx.product.update({
+              where: { id: targetId },
+              data: {
+                ...input,
+                registrationStatus: "pending",
+                registrationReviewedBy: null,
+                registrationReviewedAt: null,
+                registrationReason: null,
+              },
+            });
           else await tx.product.delete({ where: { id: targetId } });
+          if (input) {
+            const officers = await tx.user.findMany({
+              where: {
+                role: "admin",
+                status: "active",
+              },
+              select: { id: true },
+            });
+            if (officers.length)
+              await tx.notification.createMany({
+                data: officers.map((officer) => ({
+                  userId: officer.id,
+                  title: "Product registration resubmitted",
+                  body: `${input.name}: ${input.regulatory}`,
+                })),
+              });
+          }
           await tx.auditLog.create({
             data: {
               actorId: req.actor.id,
@@ -221,7 +263,16 @@ export async function workspaceRoutes(app: FastifyInstance) {
           "An approved company cannot be changed through resubmission.",
           409,
         );
-        await ownPhotos(tx, req.actor.id, input.documentPhotoIds);
+        requireValue(
+          (await tx.photo.count({
+            where: {
+              id: { in: input.documentPhotoIds },
+              userId: req.actor.id,
+              qrValue: null,
+            },
+          })) === input.documentPhotoIds.length,
+          "Choose documents uploaded by your account.",
+        );
         await tx.manufacturer.update({
           where: { id: current.id },
           data: {
@@ -239,8 +290,7 @@ export async function workspaceRoutes(app: FastifyInstance) {
         });
         const officers = await tx.user.findMany({
           where: {
-            role: "monitor",
-            organization: current.agency,
+            role: "admin",
             status: "active",
           },
           select: { id: true },
@@ -249,7 +299,7 @@ export async function workspaceRoutes(app: FastifyInstance) {
           await tx.notification.createMany({
             data: officers.map((officer) => ({
               userId: officer.id,
-              title: "Manufacturer application updated",
+              title: "Company application ready for Admin review",
               body: `${input.name} submitted company information for review.`,
             })),
           });
@@ -271,7 +321,7 @@ export async function workspaceRoutes(app: FastifyInstance) {
     async (req) => {
       const { id: reportId } = z.object({ id }).parse(req.params);
       const report = await db.report.findUnique({ where: { id: reportId } });
-      const oversight = ["admin", "monitor"].includes(req.actor.role);
+      const oversight = req.actor.role === "admin";
       requireValue(
         report &&
           (req.actor.role === "admin" ||
@@ -430,7 +480,7 @@ export async function workspaceRoutes(app: FastifyInstance) {
   });
 
   app.get("/api/analytics", { preHandler: authenticate }, async (req) => {
-    allow(req, ["admin", "monitor", "manufacturer"]);
+    allow(req, ["admin", "manufacturer"]);
     const { days } = z
       .object({ days: z.coerce.number().int().min(1).max(90).default(30) })
       .parse(req.query);
@@ -491,6 +541,85 @@ export async function workspaceRoutes(app: FastifyInstance) {
                 { day: string; count: bigint }[]
               >`SELECT to_char("createdAt", 'YYYY-MM-DD') AS day, count(*) AS count FROM "Verification" WHERE "createdAt">=${since} GROUP BY day ORDER BY day`,
       ]);
+    const productVerdicts = await db.verification.groupBy({
+      by: ["productId", "verdict"],
+      where,
+      _count: true,
+    });
+    const perProduct = new Map<string, { scans: number; suspicious: number }>();
+    for (const row of productVerdicts) {
+      if (!row.productId) continue;
+      const entry = perProduct.get(row.productId) ?? {
+        scans: 0,
+        suspicious: 0,
+      };
+      entry.scans += row._count;
+      if (row.verdict !== "GENUINE") entry.suspicious += row._count;
+      perProduct.set(row.productId, entry);
+    }
+    const ranked = [...perProduct.entries()].sort(
+      (a, b) => b[1].scans - a[1].scans,
+    );
+    const rankedTop = ranked.slice(0, 8);
+    const rankedSuspicious = ranked
+      .filter(([, entry]) => entry.suspicious > 0)
+      .sort((a, b) => b[1].suspicious - a[1].suspicious)
+      .slice(0, 5);
+    const namedIds = [
+      ...new Set([...rankedTop, ...rankedSuspicious].map(([id]) => id)),
+    ];
+    const named = namedIds.length
+      ? await db.product.findMany({
+          where: { id: { in: namedIds } },
+          select: { id: true, name: true },
+        })
+      : [];
+    const nameById = new Map(named.map((item) => [item.id, item.name]));
+    const areas = (
+      owner
+        ? await db.$queryRaw<{ lat: number; lon: number; count: bigint }[]>`
+            SELECT round(v."latitude"::numeric, 1)::float8 AS lat, round(v."longitude"::numeric, 1)::float8 AS lon, count(*) AS count
+            FROM "Verification" v JOIN "Product" p ON p.id=v."productId"
+            WHERE p."manufacturerId"=${owner} AND v."createdAt">=${since} AND v."latitude" IS NOT NULL AND v."longitude" IS NOT NULL
+            GROUP BY lat, lon ORDER BY count DESC LIMIT 8`
+        : agency
+          ? await db.$queryRaw<{ lat: number; lon: number; count: bigint }[]>`
+              SELECT round(v."latitude"::numeric, 1)::float8 AS lat, round(v."longitude"::numeric, 1)::float8 AS lon, count(*) AS count
+              FROM "Verification" v JOIN "Product" p ON p.id=v."productId" JOIN "Manufacturer" m ON m.id=p."manufacturerId"
+              WHERE m.agency=${agency} AND v."createdAt">=${since} AND v."latitude" IS NOT NULL AND v."longitude" IS NOT NULL
+              GROUP BY lat, lon ORDER BY count DESC LIMIT 8`
+          : await db.$queryRaw<{ lat: number; lon: number; count: bigint }[]>`
+              SELECT round("latitude"::numeric, 1)::float8 AS lat, round("longitude"::numeric, 1)::float8 AS lon, count(*) AS count
+              FROM "Verification"
+              WHERE "createdAt">=${since} AND "latitude" IS NOT NULL AND "longitude" IS NOT NULL
+              GROUP BY lat, lon ORDER BY count DESC LIMIT 8`
+    ).map((row) => ({
+      label: `${Number(row.lat).toFixed(1)}, ${Number(row.lon).toFixed(1)}`,
+      scans: Number(row.count),
+    }));
+    const [recentSuspicious, blockedCodes, recalledBatches] = await Promise.all(
+      [
+        db.verification.findMany({
+          where: { ...where, verdict: { not: "GENUINE" } },
+          select: {
+            id: true,
+            code: true,
+            verdict: true,
+            reason: true,
+            createdAt: true,
+            product: { select: { name: true } },
+          },
+          orderBy: { createdAt: "desc" },
+          take: 10,
+        }),
+        db.productCode.count({
+          where: { blocked: true, batch: { product: productScope } },
+        }),
+        db.batch.count({
+          where: { status: "recalled", product: productScope },
+        }),
+      ],
+    );
     return {
       days,
       since: since.toISOString(),
@@ -503,6 +632,34 @@ export async function workspaceRoutes(app: FastifyInstance) {
       batches,
       reports,
       daily: daily.map((row) => ({ day: row.day, count: Number(row.count) })),
+      topProducts: rankedTop.map(([productId, entry]) => ({
+        productId,
+        name: nameById.get(productId) ?? "Product",
+        scans: entry.scans,
+        genuine: entry.scans - entry.suspicious,
+        suspicious: entry.suspicious,
+      })),
+      areas,
+      suspicious: {
+        total: verdicts
+          .filter((item) => item.verdict !== "GENUINE")
+          .reduce((sum, item) => sum + item._count, 0),
+        blockedCodes,
+        recalledBatches,
+        byProduct: rankedSuspicious.map(([productId, entry]) => ({
+          productId,
+          name: nameById.get(productId) ?? "Product",
+          count: entry.suspicious,
+        })),
+        recent: recentSuspicious.map((item) => ({
+          id: item.id,
+          code: item.code,
+          verdict: item.verdict,
+          reason: item.reason,
+          product: item.product?.name ?? null,
+          at: item.createdAt.toISOString(),
+        })),
+      },
     };
   });
 }

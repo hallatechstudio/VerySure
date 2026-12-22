@@ -15,6 +15,7 @@ export class NetworkError extends Error {
   constructor(
     message: string,
     public status = 0,
+    public code?: string,
   ) {
     super(message);
   }
@@ -72,6 +73,7 @@ export async function api<T = any>(
     throw new NetworkError(
       result.error || "The request could not be completed.",
       response.status,
+      result.code,
     );
   return result;
 }

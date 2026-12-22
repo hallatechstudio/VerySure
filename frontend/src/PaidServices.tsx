@@ -1,10 +1,22 @@
 import React, { useEffect, useState } from "react";
-import { AppState, Linking, Modal, ScrollView, Text, View } from "react-native";
-import { api } from "./api";
+import {
+  AppState,
+  Linking,
+  Modal,
+  Platform,
+  ScrollView,
+  Pressable,
+  Text,
+  View,
+} from "react-native";
+import * as Clipboard from "expo-clipboard";
+import { api, NetworkError } from "./api";
 import { Button, C, Field, Icon, S } from "./theme";
 import { uid } from "./domain";
 
+type Trial = { limit: number; used: number; remaining: number };
 type Catalog = {
+  trial?: Trial;
   subscription: { available: boolean };
   membership: { active: boolean; expiresAt?: string };
   pending?: { id: string; checkoutUrl: string };
@@ -15,6 +27,9 @@ const serviceNames: Record<Service, string> = {
   ingredients: "Ingredient checks",
 };
 type Check = {
+  checkedAt?: string;
+  trial?: Trial;
+  membership?: Catalog["membership"];
   product: string;
   ingredients: unknown[];
   allergens: string;
@@ -22,17 +37,33 @@ type Check = {
   matches: string[];
   notice: string;
 };
-export function PaidServices({ initialCode = "" }: { initialCode?: string }) {
+export function PaidServices({
+  initialCode,
+  initialService,
+  subscriptionOnly = false,
+  onDismiss,
+  onAccessRestored,
+}: {
+  initialCode: string;
+  initialService: Service;
+  subscriptionOnly?: boolean;
+  onDismiss?: () => void;
+  onAccessRestored?: () => void;
+}) {
   const [catalog, setCatalog] = useState<Catalog>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
   const [key, setKey] = useState(uid);
-  const [selected, setSelected] = useState<Service>();
-  const [showPrompt, setShowPrompt] = useState(false);
-  const [code, setCode] = useState(initialCode);
+  const [checkKey, setCheckKey] = useState(uid);
+  const selected = initialService;
+  const [showPrompt, setShowPrompt] = useState(subscriptionOnly);
+  const code = initialCode;
   const [concerns, setConcerns] = useState("");
   const [result, setResult] = useState<Check>();
+  const [linkMessage, setLinkMessage] = useState("");
+  const hasAccess =
+    !!catalog?.membership.active || (catalog?.trial?.remaining || 0) > 0;
   async function load() {
     let latest = await api<Catalog>("/api/services/catalog");
     setCatalog(latest);
@@ -47,7 +78,7 @@ export function PaidServices({ initialCode = "" }: { initialCode?: string }) {
           setCatalog(latest);
           setKey(uid());
           setMessage(
-            "Your subscription is active. You can now use the services below.",
+            "Your subscription is active. You can now continue checking this product.",
           );
         } else if (
           ["failed", "abandoned", "reversed"].includes(checked.status)
@@ -61,7 +92,51 @@ export function PaidServices({ initialCode = "" }: { initialCode?: string }) {
         setError((e as Error).message);
       }
     }
-    if (latest.membership.active) setShowPrompt(false);
+    if (latest.membership.active) {
+      setShowPrompt(false);
+      if (subscriptionOnly) onAccessRestored?.();
+    }
+  }
+  async function getCheckoutLink() {
+    if (!catalog?.subscription.available)
+      throw new Error(
+        "Subscriptions are temporarily unavailable. Please try again later.",
+      );
+    if (catalog.pending?.checkoutUrl) return catalog.pending.checkoutUrl;
+    const payment = await api<{ id: string; checkoutUrl?: string }>(
+      "/api/services/checkout",
+      "POST",
+      { idempotencyKey: key },
+    );
+    if (!payment.checkoutUrl) {
+      setKey(uid());
+      throw new Error("The checkout link is unavailable. Please try again.");
+    }
+    const url = new URL(payment.checkoutUrl);
+    if (url.protocol !== "https:")
+      throw new Error("A secure checkout link could not be created.");
+    setCatalog((current) =>
+      current
+        ? {
+            ...current,
+            pending: { id: payment.id, checkoutUrl: payment.checkoutUrl! },
+          }
+        : current,
+    );
+    setLinkMessage("");
+    return payment.checkoutUrl;
+  }
+  async function copyCheckoutLink() {
+    const checkoutUrl = await getCheckoutLink();
+    if (Platform.OS === "web" && !navigator.clipboard?.writeText) {
+      throw new Error(
+        "Copy is unavailable in this browser. Use Continue in browser instead.",
+      );
+    }
+    const copied = await Clipboard.setStringAsync(checkoutUrl);
+    if (!copied)
+      throw new Error("The link could not be copied. Please try again.");
+    setLinkMessage("Link copied. You can open it on your laptop.");
   }
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -81,174 +156,157 @@ export function PaidServices({ initialCode = "" }: { initialCode?: string }) {
     });
     return () => listener.remove();
   }, []);
-  function openService(service: Service) {
-    setSelected(service);
-    setResult(undefined);
-    setError("");
-    setMessage("");
-    setShowPrompt(!catalog?.membership.active);
-  }
+  useEffect(() => {
+    if (!showPrompt || !catalog?.pending || busy) return;
+    const timer = setInterval(() => {
+      void run(load);
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [showPrompt, catalog?.pending?.id, busy]);
   return (
     <View style={{ gap: 20 }}>
-      <Text style={S.eyebrow}>KNOW WHAT'S IN YOUR PRODUCT</Text>
-      <Text style={S.h1}>Paid services.</Text>
-      <Text style={S.text}>
-        Choose a service to check a product's manufacturer-declared ingredients.
-        Standard QR verification stays free.
-      </Text>
-      {!!error && !showPrompt && (
-        <Text accessibilityRole="alert" style={{ color: C.red }}>
-          {error}
-        </Text>
-      )}
-      {!!message && <Text style={S.text}>{message}</Text>}
-      {!catalog && (
-        <Button
-          title="Load services"
-          busy={busy}
-          onPress={() => run(load)}
-          secondary
-        />
-      )}
-      {catalog?.membership.active && (
-        <View style={[S.card, { gap: 6, backgroundColor: C.mint }]}>
-          <Text style={S.h3}>Your services are active</Text>
-          <Text style={S.small}>
-            Available until{" "}
-            {new Date(catalog.membership.expiresAt!).toLocaleDateString()}.
-          </Text>
-        </View>
-      )}
-      {!(catalog?.membership.active && selected) && (
+      {!subscriptionOnly && (
         <>
-          <View style={[S.card, { gap: 14 }]}>
-            <Icon name="leaf-outline" size={28} color={C.red} />
-            <Text style={S.h2}>Allergen checks</Text>
-            <Text style={S.text}>
-              Look for your selected allergens, such as milk, peanuts or soy, in
-              a manufacturer's product declaration.
+          <Text style={S.eyebrow}>MANUFACTURER DECLARATION</Text>
+          <Text style={[S.h1, { fontSize: 28 }]}>{serviceNames[selected]}</Text>
+          <Text style={S.text}>
+            Check the scanned product's declared information against the
+            ingredients or allergens that matter to you.
+          </Text>
+          {!!error && !showPrompt && (
+            <Text accessibilityRole="alert" style={{ color: C.red }}>
+              {error}
             </Text>
-            <Button
-              title="Check allergens"
-              disabled={!catalog || busy}
-              onPress={() => openService("allergens")}
-              icon="arrow-forward"
-            />
-          </View>
-          <View style={[S.card, { gap: 14 }]}>
-            <Icon name="list-outline" size={28} color={C.red} />
-            <Text style={S.h2}>Ingredient checks</Text>
-            <Text style={S.text}>
-              Check for ingredients and special substances you want to know
-              about, and view the quantities declared by the manufacturer.
-            </Text>
-            <Button
-              title="Check ingredients"
-              disabled={!catalog || busy}
-              onPress={() => openService("ingredients")}
-              icon="arrow-forward"
-            />
-          </View>
-          <View style={[S.card, { gap: 10 }]}>
-            <View style={S.between}>
-              <Icon name="images-outline" size={28} color={C.muted} />
-              <Text style={S.small}>COMING LATER</Text>
-            </View>
-            <Text style={S.h2}>Label comparison</Text>
-            <Text style={S.text}>
-              Compare packaging with the manufacturer's original reference.
-              Automated photo comparison is not available yet.
-            </Text>
-          </View>
-        </>
-      )}
-      {catalog?.membership.active && selected && (
-        <View style={[S.card, { gap: 16 }]}>
-          <Button
-            title="All services"
-            secondary
-            icon="arrow-back"
-            onPress={() => {
-              setSelected(undefined);
-              setResult(undefined);
-            }}
-          />
-          <Text style={S.h2}>{serviceNames[selected]}</Text>
-          <Field
-            label="Product QR value"
-            value={code}
-            onChangeText={setCode}
-            autoCapitalize="none"
-          />
-          <Field
-            label={
-              selected === "allergens"
-                ? "Your allergens (separate with commas)"
-                : "Ingredients or substances (separate with commas)"
-            }
-            value={concerns}
-            onChangeText={setConcerns}
-            placeholder={
-              selected === "allergens"
-                ? "milk, peanuts, soy"
-                : "sugar, sodium bicarbonate"
-            }
-          />
-          <Button
-            title="Check this product"
-            busy={busy}
-            onPress={() =>
-              run(async () => {
-                setResult(undefined);
-                setResult(
-                  await api<Check>("/api/services/check", "POST", {
-                    code: code.trim(),
-                    concerns: concerns
-                      .split(",")
-                      .map((c) => c.trim())
-                      .filter(Boolean),
-                  }),
-                );
-              })
-            }
-          />
-          {result && (
-            <>
-              <Text style={S.h2}>{result.product}</Text>
-              <Text
-                style={[
-                  S.text,
-                  { color: result.matches.length ? C.red : C.ink },
-                ]}
-              >
-                {result.matches.length
-                  ? `Declared matches: ${result.matches.join(", ")}`
-                  : "No matching terms found in the manufacturer declaration."}
-              </Text>
-              <Text style={S.text}>
-                Allergens: {result.allergens || "Not declared"}
-              </Text>
-              <Text style={S.text}>
-                Special substances: {result.specialChemicals || "Not declared"}
-              </Text>
-              {result.ingredients.map((item, index) => (
-                <Text key={index} style={S.small}>
-                  {typeof item === "object" && item
-                    ? Object.values(item).join(" · ")
-                    : String(item)}
-                </Text>
-              ))}
-              <Text style={S.small}>{result.notice}</Text>
-            </>
           )}
-        </View>
+          {!!message && <Text style={S.text}>{message}</Text>}
+          {!catalog && (
+            <Button
+              title="Try again"
+              busy={busy}
+              onPress={() => run(load)}
+              secondary
+            />
+          )}
+          {catalog && (
+            <View style={[S.card, { gap: 16 }]}>
+              <Text style={S.small}>
+                This check uses the product you just scanned.
+              </Text>
+              <Field
+                label={
+                  selected === "allergens"
+                    ? "Your allergens (separate with commas)"
+                    : "Ingredients or substances (separate with commas)"
+                }
+                value={concerns}
+                onChangeText={(value) => {
+                  setConcerns(value);
+                  setCheckKey(uid());
+                }}
+                placeholder={
+                  selected === "allergens"
+                    ? "milk, peanuts, soy"
+                    : "sugar, sodium bicarbonate"
+                }
+              />
+              <Button
+                title="Check this product"
+                busy={busy}
+                onPress={() =>
+                  run(async () => {
+                    if (!hasAccess) {
+                      setShowPrompt(true);
+                      return;
+                    }
+                    setResult(undefined);
+                    try {
+                      const checked = await api<Check>(
+                        "/api/services/check",
+                        "POST",
+                        {
+                          code,
+                          concerns: concerns
+                            .split(",")
+                            .map((value) => value.trim())
+                            .filter(Boolean),
+                          idempotencyKey: checkKey,
+                        },
+                      );
+                      setResult(checked);
+                      setCheckKey(uid());
+                      setCatalog((current) =>
+                        current
+                          ? {
+                              ...current,
+                              trial: checked.trial || current.trial,
+                              membership:
+                                checked.membership || current.membership,
+                            }
+                          : current,
+                      );
+                    } catch (failure) {
+                      if (
+                        failure instanceof NetworkError &&
+                        failure.status === 403 &&
+                        failure.code === "SUBSCRIPTION_REQUIRED"
+                      ) {
+                        await load();
+                        setShowPrompt(true);
+                        return;
+                      }
+                      throw failure;
+                    }
+                  })
+                }
+              />
+              {result && (
+                <>
+                  <Text style={S.h2}>{result.product}</Text>
+                  <Text
+                    style={[
+                      S.text,
+                      { color: result.matches.length ? C.red : C.ink },
+                    ]}
+                  >
+                    {result.matches.length
+                      ? `Declared matches: ${result.matches.join(", ")}`
+                      : "No matching terms found in the manufacturer declaration."}
+                  </Text>
+                  <Text style={S.text}>
+                    Allergens: {result.allergens || "Not declared"}
+                  </Text>
+                  <Text style={S.text}>
+                    Special substances:{" "}
+                    {result.specialChemicals || "Not declared"}
+                  </Text>
+                  {result.ingredients.map((item, index) => (
+                    <Text key={index} style={S.small}>
+                      {typeof item === "object" && item
+                        ? Object.values(item).join(" · ")
+                        : String(item)}
+                    </Text>
+                  ))}
+                  <Text style={S.small}>{result.notice}</Text>
+                  {result.checkedAt && (
+                    <Text style={S.small}>
+                      Checked {new Date(result.checkedAt).toLocaleString()}
+                    </Text>
+                  )}
+                </>
+              )}
+            </View>
+          )}
+        </>
       )}
       <Modal
         visible={showPrompt}
         transparent
         animationType="fade"
         onRequestClose={() => {
-          if (!busy) setShowPrompt(false);
+          if (!busy) {
+            setShowPrompt(false);
+            onDismiss?.();
+          }
         }}
       >
         <View
@@ -259,6 +317,22 @@ export function PaidServices({ initialCode = "" }: { initialCode?: string }) {
             padding: 24,
           }}
         >
+          <Pressable
+            accessibilityLabel="Dismiss subscription prompt"
+            onPress={() => {
+              if (!busy) {
+                setShowPrompt(false);
+                onDismiss?.();
+              }
+            }}
+            style={{
+              position: "absolute",
+              top: 0,
+              right: 0,
+              bottom: 0,
+              left: 0,
+            }}
+          />
           <View
             accessibilityViewIsModal
             style={[
@@ -279,15 +353,13 @@ export function PaidServices({ initialCode = "" }: { initialCode?: string }) {
               <Icon name="lock-closed-outline" size={28} color={C.red} />
               <Text style={S.h2}>
                 Unlock{" "}
-                {selected
-                  ? serviceNames[selected].toLowerCase()
-                  : "this service"}
+                {selected ? serviceNames[selected].toLowerCase() : "this check"}
                 .
               </Text>
               <Text style={S.text}>
-                A Verysure Plus subscription is required. Continue in your
-                browser to review the price and subscribe securely, then return
-                here to use this service.
+                A Verysure Plus subscription is required to continue these
+                checks. Open your browser to review the price and subscribe
+                securely, then return to this product.
               </Text>
               {!!error && (
                 <Text accessibilityRole="alert" style={{ color: C.red }}>
@@ -301,45 +373,30 @@ export function PaidServices({ initialCode = "" }: { initialCode?: string }) {
                 </Text>
               )}
               <Button
-                title={
-                  catalog?.pending
-                    ? "Continue checkout in browser"
-                    : "Continue in browser"
-                }
+                title="Continue in browser"
                 busy={busy}
                 disabled={!catalog?.subscription.available}
                 onPress={() =>
                   run(async () => {
-                    let checkoutUrl = catalog?.pending?.checkoutUrl;
-                    if (!checkoutUrl) {
-                      const payment = await api<{
-                        id: string;
-                        checkoutUrl?: string;
-                      }>("/api/services/checkout", "POST", {
-                        idempotencyKey: key,
-                      });
-                      checkoutUrl = payment.checkoutUrl;
-                      if (!checkoutUrl) setKey(uid());
-                    }
-                    if (checkoutUrl) await Linking.openURL(checkoutUrl);
+                    const checkoutUrl = await getCheckoutLink();
+                    await Linking.openURL(checkoutUrl);
                     await load();
                   })
                 }
               />
-              {catalog?.pending && (
-                <Button
-                  title="I've completed checkout"
-                  secondary
-                  busy={busy}
-                  onPress={() => run(load)}
-                />
-              )}
               <Button
-                title="Not now"
+                title="Copy link"
                 secondary
-                disabled={busy}
-                onPress={() => setShowPrompt(false)}
+                icon="copy-outline"
+                busy={busy}
+                disabled={!catalog?.subscription.available}
+                onPress={() => run(copyCheckoutLink)}
               />
+              {!!linkMessage && (
+                <Text accessibilityLiveRegion="polite" style={S.small}>
+                  {linkMessage}
+                </Text>
+              )}
             </ScrollView>
           </View>
         </View>

@@ -21,38 +21,69 @@ const page = <T extends { id: string }>(items: T[]) => ({
 export async function mobileRoutes(app: FastifyInstance) {
   app.get("/api/mobile/reports", { preHandler: authenticate }, async (req) => {
     allow(req, ["consumer", "retailer", "wholesaler"]);
-    const query = queryInput.parse(req.query);
-    const items = await db.report.findMany({
-      where: {
-        userId: req.actor.id,
-        ...(query.search
-          ? {
-              product: { contains: query.search, mode: "insensitive" as const },
-            }
-          : {}),
-      },
-      ...paging(query.cursor),
-    });
-    return page(
-      items.map(
-        ({
-          assignedToId: _assignedToId,
-          photoId,
-          createdAt,
-          latitude,
-          longitude,
-          ...item
-        }) => ({
-          ...item,
-          date: createdAt.toISOString(),
-          photo: photoId ? photoUrl(photoId) : undefined,
-          location:
-            latitude !== null && longitude !== null
-              ? { latitude, longitude }
-              : undefined,
-        }),
-      ),
-    );
+    const query = queryInput
+      .extend({
+        status: z.enum(["open", "investigating", "resolved"]).optional(),
+        limit: z.coerce.number().int().min(1).max(50).default(10),
+      })
+      .parse(req.query);
+    const where = {
+      userId: req.actor.id,
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.search
+        ? {
+            OR: [
+              {
+                product: {
+                  contains: query.search,
+                  mode: "insensitive" as const,
+                },
+              },
+              {
+                code: { contains: query.search, mode: "insensitive" as const },
+              },
+              {
+                description: {
+                  contains: query.search,
+                  mode: "insensitive" as const,
+                },
+              },
+            ],
+          }
+        : {}),
+    };
+    const [items, total] = await Promise.all([
+      db.report.findMany({
+        where,
+        ...paging(query.cursor),
+        take: query.limit + 1,
+      }),
+      db.report.count({ where }),
+    ]);
+    return {
+      total,
+      items: items
+        .slice(0, query.limit)
+        .map(
+          ({
+            assignedToId: _assignedToId,
+            photoId,
+            createdAt,
+            latitude,
+            longitude,
+            ...item
+          }) => ({
+            ...item,
+            date: createdAt.toISOString(),
+            photo: photoId ? photoUrl(photoId) : undefined,
+            location:
+              latitude !== null && longitude !== null
+                ? { latitude, longitude }
+                : undefined,
+          }),
+        ),
+      nextCursor: items.length > query.limit ? items[query.limit - 1].id : null,
+    };
   });
   app.get("/api/mobile/messages", { preHandler: authenticate }, async (req) => {
     allow(req, ["consumer", "retailer", "wholesaler"]);

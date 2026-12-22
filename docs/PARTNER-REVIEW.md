@@ -37,7 +37,7 @@ At http://localhost:8081 choose **Sign in**. The account role opens its workspac
 | QR batches | Search/filter/pagination, generated QR codes or server-decoded QR image imports, manufacture/expiry dates, approval feedback and confirmation before recall/reactivation. |
 | QR codes | Paginated exact code values, QR previews, PNG download, CSV export for the current page and confirmation before blocking/unblocking. |
 | Customer inbox | Own-company enquiries only, unanswered/replied filters, paginated search and reply notifications to the customer. |
-| Analytics | Own-product database totals, 7/30/90-day activity, verdicts, batch decisions and CSV export. |
+| Analytics | Own-product totals, 7/30/90-day activity, verdicts, approximate check areas, most-checked products, suspicious activity, batch decisions and CSV export. |
 | Company & account | Application documents, correction/resubmission, contact profile and password change. Existing wallet tools are accessible here. |
 
 ## NAFDAC workspace
@@ -50,7 +50,7 @@ At http://localhost:8081 choose **Sign in**. The account role opens its workspac
 | QR batch reviews | Product details, reference pictures, batch dates and QR inspection. Confirm approval/rejection for the whole batch; manufacturer is notified. |
 | Product reports | Search/filter/pagination, evidence/photo viewer, consented map location, reviewer assignment, private findings and status history. Reporter receives status updates, not private notes. |
 | Scan activity | Search/filter/pagination of real verification records with verdict, reason, product, batch and consented location details. |
-| Analytics | Recorded scan and report activity, verdicts, batch decisions and CSV export. |
+| Analytics | Recorded scan and report activity, verdicts, approximate check areas, most-checked products, suspicious activity, batch decisions and CSV export. |
 | Officer profile | Contact details and password change. Changing a password revokes other signed-in sessions. |
 
 Notifications and refresh are available in both workspaces. Duplicate review screens were consolidated into the company and batch registers; each starts with the relevant pending filter for NAFDAC.

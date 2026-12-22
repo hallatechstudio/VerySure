@@ -35,6 +35,9 @@ export type Product = {
   description: string;
   unit: string;
   regulatory: string;
+  registrationStatus?: "pending" | "approved" | "rejected";
+  registrationReviewedAt?: string;
+  registrationReason?: string;
   sizeValue?: string;
   sizeUnit?: string;
   country?: string;
@@ -45,6 +48,12 @@ export type Product = {
   referencePhotos?: string[];
 };
 export type Batch = {
+  codeLevel?: "batch" | "carton" | "unit";
+  cartonCount?: number;
+  unitsPerCarton?: number;
+  unitCount?: number;
+  submissionStatus?: "draft" | "submitted";
+  submittedAt?: string;
   id: string;
   productId: string;
   number: string;
@@ -54,12 +63,15 @@ export type Batch = {
   status: "active" | "recalled";
   agency: string;
   approvalStatus: "pending" | "approved" | "rejected";
+  codeCount?: number;
   qrCount?: number;
   activationFeeKobo: number;
   paidAt?: string;
   reviewReason?: string;
 };
 export type Code = {
+  format?: string;
+  reference?: { source?: string; filename?: string; label?: string };
   photo?: string;
   value: string;
   batchId: string;
@@ -68,6 +80,7 @@ export type Code = {
 };
 export type Coordinates = { latitude: number; longitude: number };
 export type Verification = {
+  productName?: string | null;
   id: string;
   userId: string;
   code: string;
@@ -89,10 +102,18 @@ export type Transaction = {
   date: string;
 };
 export type Report = {
+  registration?: {
+    number: string;
+    agency: string;
+    productName: string;
+    manufacturer: string;
+    batchNumber: string;
+  };
   id: string;
   userId: string;
   product: string;
   code: string;
+  agency?: string;
   description: string;
   photo?: string;
   location?: Coordinates;
@@ -204,4 +225,25 @@ export function amountToKobo(value: string, minimum = 1): number {
   if (!Number.isSafeInteger(kobo) || kobo < minimum * 100)
     throw new Error(`The minimum amount is ₦${minimum}.`);
   return kobo;
+}
+
+export function verificationProductName(
+  check: Verification,
+  products: Product[] = [],
+): string {
+  return (
+    check.productName ||
+    check.details?.product.name ||
+    products.find((product) => product.id === check.productId)?.name ||
+    (check.verdict === "UNKNOWN" && !check.productId
+      ? "Unconfirmed product"
+      : "Product record unavailable")
+  );
+}
+
+// Keep recorded verdicts intact while presenting clear, non-accusatory labels.
+export function verificationLabel(value: string): string {
+  if (value === "GENUINE") return "Genuine product";
+  if (["FAKE", "UNKNOWN", "UNCONFIRMED"].includes(value)) return "Unconfirmed product";
+  return value;
 }

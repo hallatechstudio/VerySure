@@ -72,6 +72,8 @@ try {
       create: {
         ...p,
         manufacturerId: manufacturer.id,
+        registrationStatus: "approved",
+        registrationReason: "LOCAL TEST FIXTURE ONLY — not a regulatory approval",
         category: "Food and drinks",
         description:
           "Fictional local test product. Not a regulatory approval or real manufacturer declaration.",

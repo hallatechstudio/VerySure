@@ -275,7 +275,7 @@ export function ManufacturerTools({
             expires: form.expires,
             type: "qr",
             ...(source === "upload"
-              ? { qrImageIds: imported.map((item) => item.photoId) }
+              ? { codes: imported.map(item => ({value:item.value,type:item.type || "qr",format:item.format || "qrcode",reference:item.reference})) }
               : {}),
           };
     if (
@@ -287,7 +287,7 @@ export function ManufacturerTools({
         payload,
         tab === "Products"
           ? "Product registered."
-          : "QR batch submitted. Its codes remain unverified until the selected regulatory body approves it.",
+          : "QR batch created using verified product registration. Activate its codes to enable free verification.",
       )
     ) {
       setOpened(false);
@@ -363,7 +363,10 @@ export function ManufacturerTools({
               {field("name", "Product name")}
               {field("category", "Category")}
               {field("unit", "Unit / pack size")}
-              {field("regulatory", "Regulatory number")}
+              {field(
+                "regulatory",
+                `${state.manufacturers.find((item) => item.id === user!.id)?.agency || "NAFDAC"} number`,
+              )}
               {field("description", "Description", { multiline: true })}
               {field("country", "Country of manufacture")}
               {field("sizeValue", "Size quantity", {
@@ -474,7 +477,8 @@ export function ManufacturerTools({
               })}
               <Text style={S.h3}>Certifying body: {profile.agency}</Text>
               <Text style={S.small}>
-                All your company's QR batches are reviewed by this agency.
+                This agency verifies product registration once; batch creation
+                needs no repeat review.
               </Text>
               <Tabs
                 items={["Generate new QR codes", "Upload existing QR images"]}
@@ -508,10 +512,10 @@ export function ManufacturerTools({
                 </>
               )}
               <Text style={S.small}>
-                Every QR code in this batch requires approval by{" "}
-                {profile.agency}, followed by a manufacturer activation payment
-                of {money(manufacturerBatchFeeKobo)} per batch. You pay only
-                after approval. Scanning is free for everyone else.
+                Verified product registration with {profile.agency} covers
+                future batches. The manufacturer activation fee is{" "}
+                {money(manufacturerBatchFeeKobo)} per batch. Scanning is free
+                for everyone else.
               </Text>
             </>
           )}
@@ -521,7 +525,7 @@ export function ManufacturerTools({
                 ? editing
                   ? "Save product changes"
                   : "Register product"
-                : "Submit QR batch for approval"
+                : "Create QR batch"
             }
             onPress={save}
             busy={busy}
@@ -544,7 +548,11 @@ export function ManufacturerTools({
               </View>
             </View>
             <ProductDetails product={p} />
-            <Text style={S.small}>REGULATORY NUMBER · {p.regulatory}</Text>
+            <Text style={S.small}>
+              {state.manufacturers.find((item) => item.id === p.manufacturerId)
+                ?.agency || "NAFDAC"}{" "}
+              NUMBER · {p.regulatory}
+            </Text>
             {batches.some((batch) => batch.productId === p.id) ? (
               <Text style={S.small}>
                 Batch records exist. Register a new product version to change
@@ -716,7 +724,7 @@ export type MonitorTab =
   | "Applications"
   | "Manufacturers"
   | "Batch register"
-  | "QR approvals"
+  | "QR records"
   | "Sightings"
   | "Reports";
 export function MonitorTools({
@@ -736,9 +744,7 @@ export function MonitorTools({
   const [gps, setGps] = useState(false);
   const qrBatches = state.batches.filter(
     (batch) =>
-      batch.agency === user?.organization &&
-      (batch.qrCount ?? 0) > 0 &&
-      (!pendingOnly || batch.approvalStatus === "pending"),
+      batch.agency === user?.organization && (batch.qrCount ?? 0) > 0 && true,
   );
   const sightings = state.verifications.filter(
     (v) =>
@@ -759,7 +765,7 @@ export function MonitorTools({
               "Applications",
               "Manufacturers",
               "Batch register",
-              "QR approvals",
+              "QR records",
               "Sightings",
               "Reports",
             ]}
@@ -958,23 +964,22 @@ export function MonitorTools({
         </>
       )}
       {tab === "Reports" && <ReportInbox />}
-      {tab === "QR approvals" && (
+      {tab === "QR records" && (
         <>
           <Text style={S.text}>
-            Only batches assigned to {user!.organization} appear here. Approval
-            applies to every QR code in the batch.
+            Batches assigned to {user!.organization} appear here for oversight.
+            Product registration is verified once; individual batches need no
+            review.
           </Text>
           {!qrBatches.length && (
             <Empty
               icon="qr-code-outline"
               title={
-                pendingOnly
-                  ? "No QR batches awaiting review"
-                  : "No QR batches submitted"
+                pendingOnly ? "No QR batch records" : "No QR batches submitted"
               }
               body={
                 pendingOnly
-                  ? "You are up to date. Newly submitted QR batches will appear here."
+                  ? "New QR batches appear here for oversight."
                   : "Manufacturer submissions for your certifying body will appear here."
               }
             />

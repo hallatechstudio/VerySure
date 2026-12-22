@@ -150,7 +150,7 @@ export function AnalyticsPanel() {
                 <Text style={S.h3}>{item._count}</Text>
               </View>
             ))}
-            <Text style={S.h2}>Batch approvals · all time</Text>
+            <Text style={S.h2}>Batch eligibility · all time</Text>
             {data.batches.map((item) => (
               <Text key={item.approvalStatus} style={S.text}>
                 {item.approvalStatus}: {item._count}

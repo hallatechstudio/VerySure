@@ -45,7 +45,12 @@ const schema = z.object({
     .default("http://localhost:8081"),
   EMAIL_PROVIDER: z.enum(["smtp", "resend", "disabled"]).optional(),
   UPLOAD_DIR: z.string().default("./uploads"),
-  PHOTO_STORAGE: z.enum(["database", "local"]).default("database"),
+  PHOTO_STORAGE: z
+    .enum(["database", "local", "cloudinary"])
+    .default("database"),
+  CLOUDINARY_CLOUD_NAME: z.string().optional(),
+  CLOUDINARY_API_KEY: z.string().optional(),
+  CLOUDINARY_API_SECRET: z.string().optional(),
   RESEND_API_KEY: z.string().optional(),
   OTP_FROM: z.string().optional(),
   SMTP_HOST: z.string().optional(),
@@ -126,3 +131,11 @@ export const uploadDir = path.resolve(config.UPLOAD_DIR);
 export const origins = config.CORS_ORIGINS.split(",")
   .map((s) => s.trim())
   .filter(Boolean);
+
+if (
+  config.PHOTO_STORAGE === "cloudinary" &&
+  (!config.CLOUDINARY_CLOUD_NAME ||
+    !config.CLOUDINARY_API_KEY ||
+    !config.CLOUDINARY_API_SECRET)
+)
+  throw new Error("Cloudinary upload configuration is incomplete.");

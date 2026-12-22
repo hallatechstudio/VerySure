@@ -3,7 +3,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../api";
 import { useStore } from "../store";
 import { ReportPhoto } from "../ReportPhoto";
-import { roles, type Report } from "../domain";
+import { roles, verificationLabel, type Report } from "../domain";
 import {
   Empty,
   Info,
@@ -183,8 +183,8 @@ export function AdminCompanies() {
             </p>
           )}
           <div className="ad-help">
-            The assigned certifying body reviews company applications and QR
-            batches. Account access is managed from Users.
+            Admin reviews company applications, product registrations and paid
+            batch submissions. Account access is managed from Users.
           </div>
           {company.status !== "pending" && (
             <div className="ad-section">
@@ -479,8 +479,8 @@ export function AdminScans({
             onChange={(event) => setVerdict(event.target.value)}
           >
             <option value="">All results</option>
-            {["GENUINE", "FAKE", "UNKNOWN"].map((value) => (
-              <option key={value}>{value}</option>
+            {["GENUINE", "UNCONFIRMED"].map((value) => (
+              <option key={value} value={value}>{verificationLabel(value)}</option>
             ))}
           </select>
         </ListToolbar>
@@ -500,7 +500,7 @@ export function AdminScans({
                 <tr key={item.id}>
                   <td>
                     <strong>
-                      {item.product?.name || "Unregistered product"}
+                      {item.product?.name || "Unconfirmed product"}
                     </strong>
                     <small className="ad-code">{item.code}</small>
                   </td>
@@ -542,7 +542,7 @@ export function AdminScans({
       {selected && (
         <Modal
           title="Verification details"
-          subtitle={selected.product?.name || "Unregistered product"}
+          subtitle={selected.product?.name || "Unconfirmed product"}
           onClose={() => setSelected(undefined)}
         >
           <Info
@@ -584,6 +584,11 @@ export function AdminCases({
 }: {
   endpoint?: string;
 }) {
+  useEffect(() => {
+    // Report evidence is for on-screen review; do not include it in printouts.
+    document.documentElement.classList.add("vs-report-view");
+    return () => document.documentElement.classList.remove("vs-report-view");
+  }, []);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState("");
@@ -629,7 +634,7 @@ export function AdminCases({
                 <th>Reporter</th>
                 <th>Evidence</th>
                 <th>Status</th>
-                <th>Submitted</th>
+                <th>Submitted on</th>
                 <th>Action</th>
               </tr>
             </thead>
@@ -638,14 +643,18 @@ export function AdminCases({
                 <tr key={item.id}>
                   <td>
                     <strong>{item.product}</strong>
-                    <small>#{item.id.slice(0, 8)}</small>
+                    <small>
+                      {item.registration
+                        ? `${item.registration.agency}: ${item.registration.number}`
+                        : "No linked registration"}
+                    </small>
                   </td>
                   <td>{item.user.name}</td>
                   <td>{item.photo ? "Photo attached" : "Description"}</td>
                   <td>
                     <Status value={item.status} />
                   </td>
-                  <td>{date(item.date)}</td>
+                  <td>{new Date(item.date).toLocaleString()}</td>
                   <td>
                     <button
                       className="ad-text-button"
@@ -688,7 +697,7 @@ function CaseDetails({
   refresh: () => Promise<void>;
   close: () => void;
 }) {
-  const { request } = useStore();
+  const { request, user } = useStore();
   const [officers, setOfficers] = useState<{ id: string; name: string }[]>([]);
   const [history, setHistory] = useState<
     {
@@ -707,7 +716,11 @@ function CaseDetails({
   const [success, setSuccess] = useState("");
   async function load() {
     const [team, changes] = await Promise.all([
-      api<{ items: { id: string; name: string }[] }>("/api/reports/assignees"),
+      user?.role === "admin"
+        ? api<{ items: { id: string; name: string }[] }>(
+            "/api/reports/assignees",
+          )
+        : Promise.resolve({ items: [] }),
       api<{ items: typeof history }>(`/api/reports/${report.id}/history`),
     ]);
     setOfficers(team.items);
@@ -728,7 +741,17 @@ function CaseDetails({
         rows={[
           ["Reporter", report.user.name],
           ["Email", report.user.email],
-          ["Submitted", new Date(report.date).toLocaleString()],
+          ["Submitted on", new Date(report.date).toLocaleString()],
+          ["Certifying body", report.agency || "Not assigned"],
+          [
+            report.registration
+              ? `${report.registration.agency} number`
+              : "NAFDAC number",
+            report.registration?.number || "No linked registered product",
+          ],
+          ["Registered product", report.registration?.productName],
+          ["Manufacturer", report.registration?.manufacturer],
+          ["Production batch", report.registration?.batchNumber],
           ["Product code", report.code],
           ["Status", <Status value={report.status} />],
         ]}
@@ -752,81 +775,83 @@ function CaseDetails({
           View shared report location ↗
         </a>
       )}
-      <form
-        className="ad-form ad-section"
-        onSubmit={async (event) => {
-          event.preventDefault();
-          setBusy(true);
-          setError("");
-          setSuccess("");
-          try {
-            await request(`/api/reports/${report.id}/status`, "PATCH", {
-              status,
-              expectedStatus: report.status,
-              assignedToId: assignee || null,
-              note,
-            });
-            setNote("");
-            await refresh();
-            await load();
-            setSuccess(
-              "Investigation updated. Internal notes remain private to review teams.",
-            );
-          } catch (e) {
-            setError((e as Error).message);
-          } finally {
-            setBusy(false);
-          }
-        }}
-      >
-        <h3>Investigation</h3>
-        <div className="ad-form-grid">
+      {user?.role === "admin" && (
+        <form
+          className="ad-form ad-section"
+          onSubmit={async (event) => {
+            event.preventDefault();
+            setBusy(true);
+            setError("");
+            setSuccess("");
+            try {
+              await request(`/api/reports/${report.id}/status`, "PATCH", {
+                status,
+                expectedStatus: report.status,
+                assignedToId: assignee || null,
+                note,
+              });
+              setNote("");
+              await refresh();
+              await load();
+              setSuccess(
+                "Investigation updated. Internal notes remain private to review teams.",
+              );
+            } catch (e) {
+              setError((e as Error).message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <h3>Investigation</h3>
+          <div className="ad-form-grid">
+            <label>
+              Status
+              <select
+                value={status}
+                onChange={(event) =>
+                  setStatus(event.target.value as typeof status)
+                }
+              >
+                {["open", "investigating", "resolved"].map((value) => (
+                  <option key={value}>{value}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Assigned reviewer
+              <select
+                value={assignee}
+                onChange={(event) => setAssignee(event.target.value)}
+              >
+                <option value="">Unassigned</option>
+                {officers.map((officer) => (
+                  <option key={officer.id} value={officer.id}>
+                    {officer.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
           <label>
-            Status
-            <select
-              value={status}
-              onChange={(event) =>
-                setStatus(event.target.value as typeof status)
-              }
-            >
-              {["open", "investigating", "resolved"].map((value) => (
-                <option key={value}>{value}</option>
-              ))}
-            </select>
+            Internal case note
+            <textarea
+              value={note}
+              maxLength={3000}
+              onChange={(event) => setNote(event.target.value)}
+              placeholder="Record your review findings…"
+            />
+            <small>
+              Only the assigned certifying body and Admin can read internal
+              notes. Reporters receive status updates.
+            </small>
           </label>
-          <label>
-            Assigned reviewer
-            <select
-              value={assignee}
-              onChange={(event) => setAssignee(event.target.value)}
-            >
-              <option value="">Unassigned</option>
-              {officers.map((officer) => (
-                <option key={officer.id} value={officer.id}>
-                  {officer.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <label>
-          Internal case note
-          <textarea
-            value={note}
-            maxLength={3000}
-            onChange={(event) => setNote(event.target.value)}
-            placeholder="Record your review findings…"
-          />
-          <small>
-            Only the assigned certifying body and Admin can read internal notes.
-            Reporters receive status updates.
-          </small>
-        </label>
-        <Notice error={error} success={success} />
-        <button className="ad-button ad-primary" disabled={busy}>
-          {busy ? "Saving…" : "Save investigation"}
-        </button>
-      </form>
+          <Notice error={error} success={success} />
+          <button className="ad-button ad-primary" disabled={busy}>
+            {busy ? "Saving…" : "Save investigation"}
+          </button>
+        </form>
+      )}
       <div className="ad-section">
         <h3>Case history</h3>
         <div className="ad-timeline">

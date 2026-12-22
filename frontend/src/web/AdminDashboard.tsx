@@ -3,7 +3,12 @@ import { api } from "../api";
 import { useStore } from "../store";
 import { Brand, C, Icon } from "../theme";
 import { UserDirectory } from "./UserDirectory";
-import { AdminCases, AdminCompanies, AdminScans } from "./AdminRecords";
+import {
+  PartnerCompanies,
+  PartnerProducts,
+  PartnerBatches,
+} from "./PartnerRecords";
+import { AdminCases, AdminScans } from "./AdminRecords";
 import {
   AdminAdverts,
   AdminAnalytics,
@@ -35,6 +40,8 @@ const menu = [
     icon: "shield-checkmark-outline",
     group: "WORKSPACE",
   },
+  { name: "Products", icon: "cube-outline", group: "OVERSIGHT" },
+  { name: "Batches", icon: "layers-outline", group: "OVERSIGHT" },
   { name: "Product reports", icon: "flag-outline", group: "OVERSIGHT" },
   { name: "Verifications", icon: "scan-outline", group: "OVERSIGHT" },
   { name: "Analytics", icon: "bar-chart-outline", group: "OVERSIGHT" },
@@ -207,9 +214,13 @@ export function AdminDashboard() {
             ) : page === "Invitations" ? (
               <Invitations />
             ) : page === "Manufacturers" ? (
-              <AdminCompanies />
+              <PartnerCompanies />
             ) : page === "Certifying bodies" ? (
               <CertifyingBodies />
+            ) : page === "Products" ? (
+              <PartnerProducts />
+            ) : page === "Batches" ? (
+              <PartnerBatches onWallet={() => go("Manufacturer wallets")} />
             ) : page === "Product reports" ? (
               <AdminCases />
             ) : page === "Verifications" ? (

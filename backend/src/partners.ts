@@ -25,7 +25,7 @@ export async function partnerRoutes(app: FastifyInstance) {
     "/api/workspace/overview",
     { preHandler: authenticate },
     async (req) => {
-      allow(req, ["manufacturer", "monitor"]);
+      allow(req, ["manufacturer", "monitor", "admin"]);
       const owner =
         req.actor.role === "manufacturer" ? req.actor.id : undefined;
       const companyScope = owner
@@ -38,6 +38,7 @@ export async function partnerRoutes(app: FastifyInstance) {
       const [
         products,
         batches,
+        pendingProducts,
         pendingBatches,
         approvedBatches,
         recalledBatches,
@@ -52,6 +53,9 @@ export async function partnerRoutes(app: FastifyInstance) {
       ] = await Promise.all([
         db.product.count({ where: productScope }),
         db.batch.count({ where: batchScope }),
+        db.product.count({
+          where: { ...productScope, registrationStatus: "pending" },
+        }),
         db.batch.count({ where: { ...batchScope, approvalStatus: "pending" } }),
         db.batch.count({
           where: { ...batchScope, approvalStatus: "approved" },
@@ -108,6 +112,7 @@ export async function partnerRoutes(app: FastifyInstance) {
         counts: {
           products,
           batches,
+          pendingProducts,
           pendingBatches,
           approvedBatches,
           recalledBatches,
@@ -128,12 +133,23 @@ export async function partnerRoutes(app: FastifyInstance) {
     "/api/workspace/products",
     { preHandler: authenticate },
     async (req) => {
-      allow(req, ["manufacturer", "monitor"]);
-      const query = queryInput.parse(req.query);
+      allow(req, ["manufacturer", "monitor", "admin"]);
+      const query = queryInput
+        .extend({
+          registrationStatus: z
+            .enum(["pending", "approved", "rejected"])
+            .optional(),
+        })
+        .parse(req.query);
       const where = {
+        ...(query.registrationStatus
+          ? { registrationStatus: query.registrationStatus }
+          : {}),
         ...(req.actor.role === "manufacturer"
           ? { manufacturerId: req.actor.id }
-          : { manufacturer: { agency: req.actor.organization || "" } }),
+          : req.actor.role === "admin"
+            ? {}
+            : { manufacturer: { agency: req.actor.organization || "" } }),
         ...(query.search
           ? { name: { contains: query.search, mode: "insensitive" as const } }
           : {}),
@@ -160,7 +176,7 @@ export async function partnerRoutes(app: FastifyInstance) {
     "/api/workspace/batches",
     { preHandler: authenticate },
     async (req) => {
-      allow(req, ["manufacturer", "monitor"]);
+      allow(req, ["manufacturer", "monitor", "admin"]);
       const query = queryInput
         .extend({
           status: z.enum(["pending", "approved", "rejected"]).optional(),
@@ -170,7 +186,12 @@ export async function partnerRoutes(app: FastifyInstance) {
         product:
           req.actor.role === "manufacturer"
             ? { manufacturerId: req.actor.id }
-            : { manufacturer: { agency: req.actor.organization || "" } },
+            : req.actor.role === "admin"
+              ? {}
+              : { manufacturer: { agency: req.actor.organization || "" } },
+        ...(req.actor.role === "manufacturer"
+          ? {}
+          : { submissionStatus: "submitted" }),
         ...(query.status ? { approvalStatus: query.status } : {}),
         ...(query.search
           ? {
@@ -199,7 +220,9 @@ export async function partnerRoutes(app: FastifyInstance) {
           ...paging(query.cursor),
           include: {
             product: { include: { manufacturer: { select: { name: true } } } },
-            _count: { select: { codes: { where: { type: "qr" } } } },
+            _count: {
+              select: { codes: { where: { type: { in: ["qr", "barcode"] } } } },
+            },
           },
         }),
         db.batch.count({ where }),
@@ -208,9 +231,20 @@ export async function partnerRoutes(app: FastifyInstance) {
         items.map(
           ({ product, _count, manufactured, expires, paidAt, ...item }) => ({
             ...item,
+            ...(req.actor.role === "monitor"
+              ? {
+                  activationFeeKobo: undefined,
+                  paidAt: undefined,
+                  cartonCount: undefined,
+                  unitsPerCarton: undefined,
+                  unitCount: undefined,
+                }
+              : {}),
             manufactured: manufactured.toISOString().slice(0, 10),
             expires: expires.toISOString().slice(0, 10),
-            paidAt: paidAt?.toISOString(),
+            paidAt:
+              req.actor.role === "monitor" ? undefined : paidAt?.toISOString(),
+            codeCount: _count.codes,
             qrCount: _count.codes,
             product: productDto(product),
             companyName: product.manufacturer.name,

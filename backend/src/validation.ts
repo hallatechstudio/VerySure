@@ -1,5 +1,14 @@
 import { z } from "zod";
 export const text = (max = 200) => z.string().trim().min(1).max(max);
+// QR payloads are identifiers, not numbers or URLs to normalize/fetch.
+export const qrValue = z
+  .string()
+  .min(1)
+  .max(2048)
+  .refine(
+    (value) => value.trim().length > 0 && !/[\u0000-\u001f\u007f]/.test(value),
+    "Use a non-empty, single-line QR value of at most 2,048 characters.",
+  );
 export const id = z.string().min(1).max(150);
 export const publicId = z.string().regex(/^\d{6}$/);
 export const location = z

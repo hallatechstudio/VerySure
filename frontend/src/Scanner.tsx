@@ -1,13 +1,21 @@
 import React, { useRef, useState } from "react";
-import { View, Text, Pressable } from "react-native";
+import { View, Text, Pressable, Modal, ScrollView } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { uid, Verification, money } from "./domain";
+import { uid, Verification, money, verificationProductName } from "./domain";
 import { useStore } from "./store";
 import { Badge, Button, C, Field, Icon, S } from "./theme";
 import { bestEffortLocation } from "./device";
 import { NetworkError } from "./api";
-import { ProductDetails } from "./ProductDetails";
-export function Scanner({ onResult }: { onResult: (v: Verification) => void }) {
+import { ProductAllergies } from "./ProductAllergies";
+import { ReportPhoto } from "./ReportPhoto";
+import { SafeAreaView } from "react-native-safe-area-context";
+export function Scanner({
+  onResult,
+  purpose = "verify",
+}: {
+  onResult: (v: Verification) => void;
+  purpose?: "verify" | "checks";
+}) {
   const { user, request } = useStore();
   const isRetailer = ["retailer", "wholesaler"].includes(user!.role);
   const [permission, requestPermission] = useCameraPermissions();
@@ -23,8 +31,7 @@ export function Scanner({ onResult }: { onResult: (v: Verification) => void }) {
   const attemptedCode = useRef("");
   const verify = async (value: string) => {
     if (lock.current) return;
-    value = value.trim();
-    if (!value) {
+    if (!value.trim()) {
       setError("Scan a QR code or enter its value first.");
       return;
     }
@@ -69,14 +76,18 @@ export function Scanner({ onResult }: { onResult: (v: Verification) => void }) {
             : "KNOW WHAT YOU’RE BUYING"}
         </Text>
         <Text style={S.h1}>
-          {isRetailer
-            ? "Check stock.\nProtect customers."
-            : "A scan away\nfrom certainty."}
+          {purpose === "checks"
+            ? "Allergen and ingredient checks."
+            : isRetailer
+              ? "Check stock.\nProtect customers."
+              : "A scan away\nfrom certainty."}
         </Text>
         <Text style={S.text}>
-          {isRetailer
-            ? "Scan a product QR code from your stock, review the detected value, then verify it for free. Codes outside Verysure’s database return Unknown."
-            : "Scan a product QR code, review its value, then tap Verify. Unregistered codes return Unknown, which does not mean the product is fake."}
+          {purpose === "checks"
+            ? "Scan a product QR code or barcode to see its declared ingredients and automatically check your saved allergies. You can also enter the product code below."
+            : isRetailer
+              ? "Scan a product QR code or barcode from your stock to verify it immediately for free. Codes we cannot verify show Unconfirmed product."
+              : "Scan a product QR code or barcode to see its verification result immediately. Codes we cannot verify show Unconfirmed product. You can report a concern from the result."}
         </Text>
       </View>
       <View
@@ -95,7 +106,16 @@ export function Scanner({ onResult }: { onResult: (v: Verification) => void }) {
             facing="back"
             enableTorch={torch}
             barcodeScannerSettings={{
-              barcodeTypes: ["qr"],
+              barcodeTypes: [
+                "qr",
+                "ean13",
+                "ean8",
+                "upc_a",
+                "upc_e",
+                "code128",
+                "code39",
+                "datamatrix",
+              ],
             }}
             onBarcodeScanned={
               busy
@@ -103,11 +123,12 @@ export function Scanner({ onResult }: { onResult: (v: Verification) => void }) {
                 : ({ data, type }) => {
                     if (captureLock.current || !data.trim()) return;
                     captureLock.current = true;
-                    setCode(data.trim());
+                    setCode(data);
                     setDetectedType(type);
                     setError("");
                     setTorch(false);
                     setCamera(false);
+                    void verify(data);
                   }
             }
             onMountError={() => {
@@ -153,7 +174,7 @@ export function Scanner({ onResult }: { onResult: (v: Verification) => void }) {
               <Icon name="scan-outline" size={45} color="white" />
             </View>
             <Text style={[S.small, { color: "#D6C2B5", marginTop: 20 }]}>
-              QR PRODUCT VERIFICATION
+              QR / BARCODE VERIFICATION
             </Text>
           </>
         )}
@@ -206,12 +227,12 @@ export function Scanner({ onResult }: { onResult: (v: Verification) => void }) {
           <View style={S.row}>
             <Icon name="checkmark-circle-outline" color={C.green} />
             <Text style={[S.h3, { color: C.green }]}>
-              QR code read successfully
+              Code read successfully
             </Text>
           </View>
           <Text style={S.small}>
-            Format: {detectedType.toUpperCase()}. Review the code below, then
-            verify it against Verysure’s database.
+            Format: {detectedType.toUpperCase()}. The detected value is checked
+            against Verysure’s database. You can retry below if needed.
           </Text>
         </View>
       )}
@@ -250,7 +271,7 @@ export function Scanner({ onResult }: { onResult: (v: Verification) => void }) {
         <View style={S.row}>
           <Icon name="gift-outline" color={C.green} />
           <Text style={[S.h3, { color: C.green }]}>
-            Unlimited free QR scans
+            Unlimited free product scans
           </Text>
         </View>
         <Text style={S.small}>
@@ -266,12 +287,10 @@ export function Result({
   onAgain,
   onReport,
   onContact,
-  onServices,
 }: {
   verification: Verification;
   onAgain: () => void;
   onReport: () => void;
-  onServices?: () => void;
   onContact: (
     manufacturerId: string,
     manufacturerName: string,
@@ -281,6 +300,7 @@ export function Result({
 }) {
   const { state, user } = useStore();
   const isRetailer = ["retailer", "wholesaler"].includes(user!.role);
+  const [detail, setDetail] = useState<"pictures">();
   const product =
     v.details?.product ?? state.products.find((p) => p.id === v.productId);
   const batch =
@@ -288,8 +308,7 @@ export function Result({
   const manufacturer =
     v.details?.manufacturer ??
     state.manufacturers.find((m) => m.id === product?.manufacturerId);
-  const color =
-    v.verdict === "GENUINE" ? C.green : v.verdict === "FAKE" ? C.red : C.amber;
+  const color = v.verdict === "GENUINE" ? C.green : C.amber;
   return (
     <View style={{ gap: 22 }}>
       <View style={{ alignItems: "center", paddingVertical: 20, gap: 16 }}>
@@ -304,32 +323,81 @@ export function Result({
           }}
         >
           <Icon
-            name={v.verdict === "GENUINE" ? "shield-checkmark" : "alert-circle"}
+            name={v.verdict === "GENUINE" ? "checkmark-circle" : "alert-circle"}
             color={color}
             size={50}
           />
         </View>
         <Badge text={v.verdict} />
         <Text style={[S.h1, { textAlign: "center" }]}>
-          {v.verdict === "GENUINE"
-            ? "That’s peace of mind."
-            : v.verdict === "FAKE"
-              ? "Something isn’t right."
-              : "We can’t confirm this."}
+          {v.verdict === "GENUINE" ? "Genuine product" : "Unconfirmed product"}
         </Text>
         <Text style={[S.text, { textAlign: "center" }]}>{v.reason}</Text>
-        <Text style={S.small}>VERYSURE DATABASE RESULT</Text>
       </View>
       <View style={S.card}>
-        <Text style={S.h2}>{product?.name || "Unregistered product"}</Text>
-        {product && <ProductDetails product={product} />}
+        <Text style={S.h2}>{verificationProductName(v, state.products)}</Text>
+        {product?.referencePhotos?.[0] ? (
+          <ReportPhoto
+            uri={product.referencePhotos[0]}
+            product={product.name}
+          />
+        ) : (
+          <View
+            style={{
+              padding: 24,
+              alignItems: "center",
+              gap: 8,
+              backgroundColor: C.sand,
+              borderRadius: 14,
+            }}
+          >
+            <Icon name="image-outline" color={C.muted} size={32} />
+            <Text style={S.small}>No product picture supplied</Text>
+          </View>
+        )}
+        {!!product?.description && (
+          <Text style={S.text}>{product.description}</Text>
+        )}
+        {!!product && (
+          <Text style={S.small}>
+            Pack:{" "}
+            {product.sizeValue && product.sizeUnit
+              ? `${product.sizeValue} ${product.sizeUnit}`
+              : product.unit}
+          </Text>
+        )}
+        {!!product && ["consumer", "retailer"].includes(user!.role) && (
+          <ProductAllergies key={v.id} product={product} verification={v} />
+        )}
+        {!!manufacturer && (
+          <View style={S.row}>
+            <Icon
+              name={
+                manufacturer.status === "approved"
+                  ? "checkmark-circle"
+                  : "time-outline"
+              }
+              color={manufacturer.status === "approved" ? C.green : C.amber}
+              size={18}
+            />
+            <Text style={S.small}>
+              {manufacturer.status === "approved"
+                ? "Manufacturer verified by Verysure"
+                : "Manufacturer verification pending"}
+            </Text>
+          </View>
+        )}
         {[
           ["Manufacturer", manufacturer?.name],
+          ["Category", product?.category],
           ["Code", v.code],
           ["Batch number", batch?.number],
           ["Manufactured", batch?.manufactured],
           ["Expiry date", batch?.expires],
-          ["Regulatory number", product?.regulatory],
+          [
+            `${batch?.agency || manufacturer?.agency || "NAFDAC"} number`,
+            product?.regulatory,
+          ],
           ["Approval number", manufacturer?.approval],
           [
             "Verification fee",
@@ -359,20 +427,69 @@ export function Result({
       )}
       {v.verdict === "GENUINE" && (
         <Text style={S.small}>
-          This QR matches a registered record. Check the physical packaging,
-          seal and product condition before buying or using it.
+          This code matches a registered record. Shared batch or carton codes do
+          not identify individual items. Check the physical batch number,
+          expiry, packaging, seal and product condition before buying or using
+          it.
         </Text>
       )}
-      {product &&
-        onServices &&
-        ["consumer", "retailer"].includes(user!.role) && (
+      {product && (
+        <View style={{ gap: 12 }}>
           <Button
             secondary
-            title="Check allergens and ingredients"
-            icon="leaf-outline"
-            onPress={onServices}
+            title="Pictures"
+            icon="images-outline"
+            onPress={() => setDetail("pictures")}
           />
-        )}
+          {v.verdict !== "GENUINE" && (
+            <Text style={S.small}>
+              Personalised allergy checks are available for active, verified
+              products.
+            </Text>
+          )}
+        </View>
+      )}
+      <Modal
+        visible={!!detail}
+        animationType="slide"
+        onRequestClose={() => setDetail(undefined)}
+      >
+        <SafeAreaView style={{ flex: 1, backgroundColor: C.cream }}>
+          <ScrollView
+            keyboardShouldPersistTaps="handled"
+            contentContainerStyle={{ padding: 24, gap: 20 }}
+          >
+            <Button
+              secondary
+              title="Back to product"
+              icon="arrow-back"
+              onPress={() => setDetail(undefined)}
+            />
+            <Text style={S.h2}>{product?.name}</Text>
+            {detail === "pictures" && (
+              <View style={{ gap: 16 }}>
+                <Text style={S.small}>
+                  Manufacturer reference pictures. Compare these with the
+                  product in your hand.
+                </Text>
+                {product?.referencePhotos?.length ? (
+                  product.referencePhotos.map((uri, index) => (
+                    <ReportPhoto
+                      key={`${index}-${uri}`}
+                      uri={uri}
+                      product={`${product.name} picture ${index + 1}`}
+                    />
+                  ))
+                ) : (
+                  <Text style={S.text}>
+                    The manufacturer has not added product pictures yet.
+                  </Text>
+                )}
+              </View>
+            )}
+          </ScrollView>
+        </SafeAreaView>
+      </Modal>
       {manufacturer?.status === "approved" && (
         <Button
           secondary
@@ -390,8 +507,8 @@ export function Result({
       )}
       {
         <Button
-          secondary
-          title={isRetailer ? "Report suspicious stock" : "Report this product"}
+          secondary={v.verdict === "GENUINE"}
+          title="Report suspicious stock"
           onPress={onReport}
           icon="flag-outline"
         />

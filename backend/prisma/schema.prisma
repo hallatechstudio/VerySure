@@ -58,6 +58,10 @@ enum ReportStatus {
   resolved
 }
 model User {
+  allergies String[] @default([])
+  serviceTrialUsed Int @default(0)
+  serviceChecks ServiceCheck[]
+  batchDrafts BatchDraft[]
   id String @id @db.Char(6)
   name String
   email String @unique
@@ -160,6 +164,10 @@ model Product {
   description String
   unit String
   regulatory String
+  registrationStatus ManufacturerStatus @default(pending)
+  registrationReviewedBy String?
+  registrationReviewedAt DateTime?
+  registrationReason String?
   sizeValue String @default("")
   sizeUnit String @default("")
   country String @default("")
@@ -173,6 +181,12 @@ model Product {
   @@index([manufacturerId])
 }
 model Batch {
+  codeLevel String @default("unit")
+  cartonCount Int @default(0)
+  unitsPerCarton Int @default(0)
+  unitCount Int @default(0)
+  submissionStatus String @default("submitted")
+  submittedAt DateTime?
   id String @id @default(uuid())
   productId String
   product Product @relation(fields: [productId], references: [id])
@@ -194,6 +208,8 @@ model Batch {
   @@index([productId])
 }
 model ProductCode {
+  format String @default("qrcode")
+  reference Json @default("{}")
   value String @id
   batchId String
   batch Batch @relation(fields: [batchId], references: [id])
@@ -233,6 +249,7 @@ model Transfer {
   @@unique([userId, idempotencyKey])
 }
 model Verification {
+  productName String?
   id String @id @default(uuid())
   userId String
   user User @relation(fields: [userId], references: [id])
@@ -269,6 +286,9 @@ model Payment {
   @@index([userId, createdAt])
 }
 model Photo {
+  kind String @default("image")
+  mimeType String @default("image/jpeg")
+  filename String?
   id String @id @default(uuid())
   userId String
   user User @relation(fields: [userId], references: [id])
@@ -407,4 +427,27 @@ model ServiceOrder {
   createdAt DateTime @default(now())
   settledAt DateTime?
   @@unique([userId, idempotencyKey])
+}
+
+model ServiceCheck {
+  id String @id @default(uuid())
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  idempotencyKey String
+  requestHash String
+  result Json
+  createdAt DateTime @default(now())
+  @@unique([userId, idempotencyKey])
+}
+
+model BatchDraft {
+  id String @id @db.Uuid
+  userId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  data Json
+  batchId String?
+  deletedAt DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  @@index([userId, updatedAt])
 }

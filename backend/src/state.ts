@@ -75,17 +75,21 @@ export async function stateRoutes(app: FastifyInstance) {
     const oversight = admin || monitor;
     const manufacturer = actor.role === "manufacturer";
     const recent = { orderBy: { createdAt: "desc" as const }, take: 100 };
-    const verifications = await db.verification.findMany({
-      where: oversight
-        ? admin
-          ? {}
-          : {
-              product: { manufacturer: { agency: actor.organization || "" } },
-              verdict: { in: ["FAKE", "UNKNOWN"] },
-            }
-        : { userId: actor.id },
-      ...recent,
-    });
+    const verifications = monitor
+      ? []
+      : await db.verification.findMany({
+          where: oversight
+            ? admin
+              ? {}
+              : {
+                  product: {
+                    manufacturer: { agency: actor.organization || "" },
+                  },
+                  verdict: { in: ["FAKE", "UNKNOWN"] },
+                }
+            : { userId: actor.id },
+          ...recent,
+        });
     const productIds = verifications
       .map((v) => v.productId)
       .filter((v): v is string => !!v);
@@ -105,9 +109,15 @@ export async function stateRoutes(app: FastifyInstance) {
     const batches = await db.batch.findMany({
       where: {
         productId: { in: products.map((p) => p.id) },
-        ...(monitor ? { agency: actor.organization || "" } : {}),
+        ...(monitor
+          ? { agency: actor.organization || "", submissionStatus: "submitted" }
+          : {}),
       },
-      include: { _count: { select: { codes: { where: { type: "qr" } } } } },
+      include: {
+        _count: {
+          select: { codes: { where: { type: { in: ["qr", "barcode"] } } } },
+        },
+      },
       ...recent,
     });
     const [
@@ -240,15 +250,32 @@ export async function stateRoutes(app: FastifyInstance) {
         approval: m.approval,
         reason: oversight || m.id === actor.id ? m.reason : undefined,
         documentPhotoIds:
-          oversight || m.id === actor.id ? m.documentPhotoIds : undefined,
+          admin || m.id === actor.id ? m.documentPhotoIds : undefined,
         documents:
-          oversight || m.id === actor.id
+          admin || m.id === actor.id
             ? m.documentPhotoIds.map(photoUrl)
             : undefined,
       })),
       products: products.map(productDto),
       batches: batches.map(({ _count, ...b }) => ({
         ...b,
+        ...(!admin &&
+        !(
+          manufacturer &&
+          products.some(
+            (product) =>
+              product.id === b.productId && product.manufacturerId === actor.id,
+          )
+        )
+          ? {
+              activationFeeKobo: undefined,
+              paidAt: undefined,
+              cartonCount: undefined,
+              unitsPerCarton: undefined,
+              unitCount: undefined,
+            }
+          : {}),
+        codeCount: _count.codes,
         qrCount: _count.codes,
         manufactured: b.manufactured.toISOString().slice(0, 10),
         expires: b.expires.toISOString().slice(0, 10),
@@ -299,16 +326,22 @@ export async function stateRoutes(app: FastifyInstance) {
       .object({
         cursor: z.string().uuid().optional(),
         search: z.string().trim().max(100).default(""),
-        verdict: z.enum(["GENUINE", "FAKE", "UNKNOWN"]).optional(),
+        verdict: z.enum(["GENUINE", "FAKE", "UNKNOWN", "UNCONFIRMED"]).optional(),
       })
       .parse(req.query);
     const rows = await db.verification.findMany({
       where: {
         userId: req.actor.id,
-        ...(query.verdict ? { verdict: query.verdict } : {}),
+        ...(query.verdict ? { verdict: query.verdict === "UNCONFIRMED" ? { in: ["FAKE", "UNKNOWN"] as ("FAKE" | "UNKNOWN")[] } : query.verdict } : {}),
         ...(query.search
           ? {
               OR: [
+                {
+                  productName: {
+                    contains: query.search,
+                    mode: "insensitive" as const,
+                  },
+                },
                 {
                   code: {
                     contains: query.search,
@@ -341,6 +374,11 @@ export async function stateRoutes(app: FastifyInstance) {
                 product: productDto(product),
                 batch: {
                   ...batch,
+                  cartonCount: undefined,
+                  unitsPerCarton: undefined,
+                  unitCount: undefined,
+                  activationFeeKobo: undefined,
+                  paidAt: undefined,
                   manufactured: batch.manufactured.toISOString().slice(0, 10),
                   expires: batch.expires.toISOString().slice(0, 10),
                 },

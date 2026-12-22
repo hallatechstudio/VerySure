@@ -1,0 +1,3 @@
+ALTER TABLE "Photo" ADD COLUMN "kind" TEXT NOT NULL DEFAULT 'image',
+ADD COLUMN "mimeType" TEXT NOT NULL DEFAULT 'image/jpeg',
+ADD COLUMN "filename" TEXT;

@@ -1,3 +1,4 @@
+import { verificationLabel } from "./domain";
 import React from "react";
 import {
   ActivityIndicator,
@@ -225,7 +226,7 @@ export function Field({
 }
 export function Badge({ text }: { text: string }) {
   const good = /^(GENUINE|approved|resolved|settled|active)$/i.test(text);
-  const bad = /^(FAKE|rejected|recalled|suspended|blocked)$/i.test(text);
+  const bad = /^(rejected|recalled|suspended|blocked)$/i.test(text);
   return (
     <View
       style={[
@@ -242,7 +243,7 @@ export function Badge({ text }: { text: string }) {
           { color: good ? C.green : bad ? C.red : C.amber, fontSize: 10 },
         ]}
       >
-        {text.toUpperCase()}
+        {verificationLabel(text).toUpperCase()}
       </Text>
     </View>
   );

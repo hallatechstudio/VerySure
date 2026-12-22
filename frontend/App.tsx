@@ -25,8 +25,7 @@ import { Scanner, Result } from "./src/Scanner";
 import { Alerts, History, Messages, Profile, Reports } from "./src/Activity";
 import type { MessageContext } from "./src/Activity";
 import { ReportPhoto } from "./src/ReportPhoto";
-import { PaidServices } from "./src/PaidServices";
-import { roles, Verification } from "./src/domain";
+import { roles, Verification, verificationProductName } from "./src/domain";
 import { Badge, Brand, Button, C, Icon, S } from "./src/theme";
 
 type Screen =
@@ -34,7 +33,6 @@ type Screen =
   | "Verify"
   | "History"
   | "More"
-  | "Paid services"
   | "Report"
   | "Messages"
   | "Alerts"
@@ -247,7 +245,7 @@ function Home({
           <Text style={[S.h2, { color: C.green, marginTop: 6 }]}>
             Unlimited
           </Text>
-          <Text style={S.small}>Free QR verification</Text>
+          <Text style={S.small}>Free product verification</Text>
         </View>
       </View>
       <View style={{ gap: 16 }}>
@@ -375,8 +373,7 @@ function Home({
               </View>
               <View style={{ flex: 1 }}>
                 <Text style={[S.h3, { fontSize: 14 }]}>
-                  {state.products.find((p) => p.id === v.productId)?.name ||
-                    "Unregistered product"}
+                  {verificationProductName(v, state.products)}
                 </Text>
                 <Text style={S.small}>
                   {new Date(v.date).toLocaleDateString()}
@@ -450,7 +447,6 @@ function Shell() {
   const [screen, setScreen] = useState<Screen>("Home");
   const [result, setResult] = useState<Verification>();
   const [reportPrefill, setReportPrefill] = useState<Verification>();
-  const [paidCode, setPaidCode] = useState("");
   const [messageContext, setMessageContext] = useState<MessageContext>();
   const [refreshing, setRefreshing] = useState(false);
   const scroll = React.useRef<ScrollView>(null);
@@ -601,10 +597,6 @@ function Shell() {
         {screen === "Result" && result && (
           <Result
             verification={result}
-            onServices={() => {
-              setPaidCode(result.code);
-              go("Paid services");
-            }}
             onAgain={() => go("Verify")}
             onReport={() => {
               setReportPrefill(result);
@@ -631,7 +623,6 @@ function Shell() {
         {screen === "Messages" && <Messages context={messageContext} />}
         {screen === "Alerts" && <Alerts />}
         {screen === "Profile" && <Profile />}
-        {screen === "Paid services" && <PaidServices initialCode={paidCode} />}
         {screen === "More" && (
           <View style={{ gap: 20 }}>
             <Text style={S.h1}>Your Verysure.</Text>
@@ -654,10 +645,10 @@ function Shell() {
                   ...(["consumer", "retailer"].includes(user.role)
                     ? [
                         {
-                          label: "Paid services",
-                          screen: "Paid services" as const,
+                          label: "Allergen and ingredient checks",
+                          screen: "Verify",
                           icon: "leaf-outline",
-                        },
+                        } as const,
                       ]
                     : []),
                   {
@@ -700,13 +691,6 @@ function Shell() {
                 </Pressable>
               ))}
             </View>
-            <Button
-              secondary
-              title="Refresh server data"
-              onPress={() => {
-                void refresh().catch(() => {});
-              }}
-            />
             <Button
               secondary
               title="Sign out"

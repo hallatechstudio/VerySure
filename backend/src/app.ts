@@ -18,8 +18,13 @@ import { adminRoutes } from "./admin.js";
 import { adminWalletRoutes } from "./admin-wallets.js";
 import { certifyingBodyRoutes } from "./certifying-bodies.js";
 import { invitationRoutes } from "./invitations.js";
+import { productRegistrationRoutes } from "./product-registration.js";
 import { paidServiceRoutes } from "./paid-services.js";
 import { partnerRoutes } from "./partners.js";
+import { productCodeRoutes } from "./product-codes.js";
+import { batchDraftRoutes } from "./batch-drafts.js";
+import { batchSubmissionRoutes } from "./batch-submissions.js";
+import { companyDocumentRoutes } from "./company-documents.js";
 import { mobileRoutes } from "./mobile.js";
 import { communicationRoutes } from "./communications.js";
 export async function buildApp({ logger = config.NODE_ENV !== "test" } = {}) {
@@ -41,7 +46,7 @@ export async function buildApp({ logger = config.NODE_ENV !== "test" } = {}) {
   await app.register(cors, {
     origin: origins,
     credentials: true,
-    methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   });
   await app.register(helmet, {
     crossOriginResourcePolicy: { policy: "cross-origin" },
@@ -99,12 +104,17 @@ export async function buildApp({ logger = config.NODE_ENV !== "test" } = {}) {
   await authRoutes(app);
   await stateRoutes(app);
   await routes(app);
+  await companyDocumentRoutes(app);
+  await batchSubmissionRoutes(app);
+  await batchDraftRoutes(app);
+  await productCodeRoutes(app);
   await workspaceRoutes(app);
   await adminRoutes(app);
   await adminWalletRoutes(app);
   await certifyingBodyRoutes(app);
   await invitationRoutes(app);
   await paidServiceRoutes(app);
+  await productRegistrationRoutes(app);
   await partnerRoutes(app);
   await mobileRoutes(app);
   await communicationRoutes(app);

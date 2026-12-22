@@ -14,7 +14,7 @@ type Update = {
 };
 export function ReportHistory({ report }: { report: Report }) {
   const { user, request } = useStore();
-  const oversight = ["admin", "monitor"].includes(user!.role);
+  const oversight = user!.role === "admin";
   const [items, setItems] = useState<Update[]>([]);
   const [opened, setOpened] = useState(false);
   const [note, setNote] = useState("");

@@ -8,6 +8,7 @@ export function useMobileList<T extends { id: string }>(
   const { state } = useStore();
   const [items, setItems] = useState<T[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
+  const [total, setTotal] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const generation = useRef(0);
@@ -24,9 +25,11 @@ export function useMobileList<T extends { id: string }>(
         ))
           if (value) query.set(key, value);
         if (next) query.set("cursor", next);
-        const data = await api<{ items: T[]; nextCursor: string | null }>(
-          `${endpoint}?${query}`,
-        );
+        const data = await api<{
+          items: T[];
+          nextCursor: string | null;
+          total?: number;
+        }>(`${endpoint}?${query}`);
         if (current !== generation.current) return;
         setItems((previous) =>
           next
@@ -39,6 +42,7 @@ export function useMobileList<T extends { id: string }>(
             : data.items,
         );
         setCursor(data.nextCursor);
+        setTotal(data.total);
       } catch (e) {
         if (current === generation.current) setError((e as Error).message);
       } finally {
@@ -59,6 +63,7 @@ export function useMobileList<T extends { id: string }>(
   }, [load, state]);
   return {
     items,
+    total,
     busy,
     error,
     hasMore: !!cursor,

@@ -39,7 +39,7 @@ export function ProductDetails({ product }: { product: Product }) {
       {!!(product.allergens || product.specialChemicals) && (
         <Text style={S.small}>
           Manufacturer-supplied information. Consumers and retailers can check
-          their ingredients of concern in More → Optional paid services.
+          their ingredients of concern using Ingredients or Allergies on the product verification screen.
         </Text>
       )}
       {product.referencePhotos?.map((uri, index) => (

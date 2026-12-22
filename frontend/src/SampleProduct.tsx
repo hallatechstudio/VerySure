@@ -64,7 +64,7 @@ export function SampleProduct() {
           <View style={{ flex: 1, gap: 6 }}>
             <Text style={S.h2}>Springwell Water</Text>
             <Text style={S.text}>Purified drinking water · 75 cl</Text>
-            <Text style={[S.small, { color: C.green }]}>QR batch approved</Text>
+            <Text style={[S.small, { color: C.green }]}>Product registration verified</Text>
           </View>
         </View>
         {[

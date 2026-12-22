@@ -132,6 +132,9 @@ export async function seedDatabase() {
       update: {},
       create: {
         ...p,
+        registrationStatus: "approved",
+        registrationReviewedBy: "104289",
+        registrationReviewedAt: new Date(),
         manufacturerId: "104288",
         category: "Medicines",
         description: "Sample product for development testing.",
