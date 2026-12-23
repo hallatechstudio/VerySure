@@ -5,6 +5,7 @@ import { api } from "./api";
 import { Role, roles, money } from "./domain";
 import { Brand, Button, C, Field, Icon, S } from "./theme";
 import { SampleProduct } from "./SampleProduct";
+import { LegalLinks } from "./LegalLinks";
 export function Auth({
   dashboard = false,
   initialStep = "welcome",
@@ -359,6 +360,7 @@ export function Auth({
           )}
         </>
       )}
+      <LegalLinks />
       <Text style={[S.small, { textAlign: "center", marginTop: 8 }]}>
         PROTECTING EVERYDAY PURCHASES. TOGETHER.
       </Text>

@@ -453,6 +453,8 @@ export function Landing() {
           <button className="vs-text-link" onClick={signIn}>
             Sign in <span aria-hidden="true">↗</span>
           </button>
+          <a className="vs-text-link" href="/privacy.html">Privacy policy</a>
+          <a className="vs-text-link" href="/terms.html">Terms and conditions</a>
           <small>Product information. Everyday clarity.</small>
         </div>
       </footer>

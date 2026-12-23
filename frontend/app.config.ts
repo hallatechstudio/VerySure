@@ -11,14 +11,14 @@ export default (): ExpoConfig => {
   }
 
   return {
-    name: "Verysure",
+    name: "VerySure",
     slug: "verysure-mobile",
     owner: "tunenova",
     extra: {
       eas: { projectId: "570a8caf-d9ab-40b5-9398-dad9cfb105e2" },
     },
     scheme: "verysure",
-    version: "1.0.5",
+    version: "1.0.6",
     orientation: "portrait",
     userInterfaceStyle: "light",
     icon: "./assets/icon.png",
@@ -33,7 +33,7 @@ export default (): ExpoConfig => {
     },
     web: {
       bundler: "metro",
-      name: "Verysure",
+      name: "VerySure",
       favicon: "./assets/favicon.png",
     },
     plugins: [
